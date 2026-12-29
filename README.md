@@ -7,6 +7,8 @@ a silently shorter list. A useful combination can be saved and brought back with
 
 Demo video: [`demo-small.mp4`](demo-small.mp4) (27 s, loops).
 
+https://github.com/user-attachments/assets/7e9747f3-a15e-416e-9e8f-95f6eb83ebe5
+
 | | | |
 |---|---|---|
 | ![A chat that did not respond is named](screenshots/1-incomplete-results.png) | ![Sender, period and type narrowed down to one file](screenshots/2-conditions-and-save.png) | ![A saved search first in the row](screenshots/3-saved-search.png) |
