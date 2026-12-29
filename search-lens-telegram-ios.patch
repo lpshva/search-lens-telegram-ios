@@ -1,0 +1,3308 @@
+diff --git a/Telegram/Telegram-iOS/en.lproj/Localizable.strings b/Telegram/Telegram-iOS/en.lproj/Localizable.strings
+index ca179ac6..0f30658c 100644
+--- a/Telegram/Telegram-iOS/en.lproj/Localizable.strings
++++ b/Telegram/Telegram-iOS/en.lproj/Localizable.strings
+@@ -17776,3 +17776,30 @@ Error: %8$@";
+ "Wallet.Staking.ErrorNothingStaked" = "You have no staked Grams.";
+ "Wallet.Staking.ErrorUnreachable" = "Couldn't reach the staking pool. Please try again.";
+ "Wallet.Staking.ErrorInsufficientFunds" = "You need at least %@ in your wallet for this operation. Most of the fee comes back.";
++
++"SearchLens.AllChats" = "All Chats";
++"SearchLens.Chats" = "Chats";
++"SearchLens.AllFolderChats" = "All Chats in Folder";
++"SearchLens.ChatCount_1" = "%@ chat";
++"SearchLens.ChatCount_any" = "%@ chats";
++"SearchLens.From" = "From";
++"SearchLens.FromPerson" = "From %@";
++"SearchLens.Anyone" = "Anyone";
++"SearchLens.Me" = "Me";
++"SearchLens.AnyTime" = "Any time";
++"SearchLens.Last7Days" = "Last 7 days";
++"SearchLens.Last30Days" = "Last 30 days";
++"SearchLens.LastYear" = "Last year";
++"SearchLens.AnyType" = "Any type";
++"SearchLens.Save" = "Save";
++"SearchLens.SaveTitle" = "Save Search";
++"SearchLens.SaveText" = "The words and all conditions will be kept under this name.";
++"SearchLens.SavePlaceholder" = "Name";
++"SearchLens.Saved" = "Saved. Clear the search field to see your saved searches.";
++"SearchLens.Delete" = "Delete";
++"SearchLens.Searching" = "Searching…";
++"SearchLens.Searched" = "Searched %1$@ of %2$@ chats";
++"SearchLens.NoResponse" = "%@ didn't respond · results are incomplete";
++"SearchLens.NoResponseCount_1" = "%@ chat didn't respond · results are incomplete";
++"SearchLens.NoResponseCount_any" = "%@ chats didn't respond · results are incomplete";
++"SearchLens.Retry" = "Retry";
+diff --git a/submodules/ChatListUI/BUILD b/submodules/ChatListUI/BUILD
+index 1bf9c6b0..bca87410 100644
+--- a/submodules/ChatListUI/BUILD
++++ b/submodules/ChatListUI/BUILD
+@@ -45,6 +45,7 @@ swift_library(
+         "//submodules/PhotoResources:PhotoResources",
+         "//submodules/AppBundle:AppBundle",
+         "//submodules/ContextUI:ContextUI",
++        "//submodules/PromptUI:PromptUI",
+         "//submodules/Markdown:Markdown",
+         "//submodules/PhoneNumberFormat:PhoneNumberFormat",
+         "//submodules/TelegramIntents:TelegramIntents",
+diff --git a/submodules/ChatListUI/Sources/ChatListSearchContainerNode.swift b/submodules/ChatListUI/Sources/ChatListSearchContainerNode.swift
+index 3cf7f722..7fc1c8ab 100644
+--- a/submodules/ChatListUI/Sources/ChatListSearchContainerNode.swift
++++ b/submodules/ChatListUI/Sources/ChatListSearchContainerNode.swift
+@@ -68,6 +68,8 @@ final class ChatListSearchInteraction {
+     let switchToFilter: (ChatListSearchPaneKey) -> Void
+     let dismissSearch: () -> Void
+     let openAdInfo: (ASDisplayNode, AdPeer) -> Void
++    /// How complete the tab's search in chosen chats is; nil if it is not such a search.
++    var searchLensStatusUpdated: ((ChatListSearchPaneKey, ChatListSearchLensStatus?) -> Void)?
+     
+     init(openPeer: @escaping (EnginePeer, EnginePeer?, Int64?, Bool) -> Void, openDisabledPeer: @escaping (EnginePeer, Int64?, ChatListDisabledPeerReason) -> Void, openMessage: @escaping (EnginePeer, Int64?, EngineMessage.Id, Bool) -> Void, openUrl: @escaping (String) -> Void, clearRecentSearch: @escaping (ASDisplayNode) -> Void, addContact: @escaping (String) -> Void, toggleMessageSelection: @escaping (EngineMessage.Id, Bool) -> Void, messageContextAction: @escaping ((EngineMessage, ASDisplayNode?, CGRect?, UIGestureRecognizer?, ChatListSearchPaneKey, (id: String, size: Int64, isFirstInList: Bool)?) -> Void), mediaMessageContextAction: @escaping ((EngineMessage, ASDisplayNode?, CGRect?, UIGestureRecognizer?) -> Void), peerContextAction: ((EnginePeer, ChatListSearchContextActionSource, ASDisplayNode, ContextGesture?, CGPoint?) -> Void)?, present: @escaping (ViewController, Any?) -> Void, dismissInput: @escaping () -> Void, getSelectedMessageIds: @escaping () -> Set<EngineMessage.Id>?, openStories: ((EnginePeer.Id, ASDisplayNode) -> Void)?, switchToFilter: @escaping (ChatListSearchPaneKey) -> Void, dismissSearch: @escaping () -> Void, openAdInfo: @escaping (ASDisplayNode, AdPeer) -> Void) {
+         self.openPeer = openPeer
+@@ -132,6 +134,13 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+     
+     private let edgeEffectView: EdgeEffectView
+     
++    /// The row of conditions under the search field; nil where the search is not the whole chat list's.
++    private var lensController: ChatListSearchLensController?
++    private let lensView = ComponentView<Empty>()
++    private let lensEdgeEffectView: EdgeEffectView
++    private var lensStatuses: [ChatListSearchPaneKey: ChatListSearchLensStatus] = [:]
++    private var isLensLayoutScheduled = false
++    
+     private let filterContainerNode: ChatListSearchFiltersContainerNode
+     private let paneContainerNode: ChatListSearchPaneContainerNode
+     private var selectionPanelNode: ChatListSearchMessageSelectionPanelNode?
+@@ -194,6 +203,8 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+             initialFilter = .topics
+         }
+         
++        // The folder the search opens from is the row's first condition.
++        let lensFolder = folder
+         var folder = folder
+         folder = nil
+         
+@@ -219,6 +230,8 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+         self.presentInGlobalOverlay = presentInGlobalOverlay
+         
+         self.edgeEffectView = EdgeEffectView()
++        self.lensEdgeEffectView = EdgeEffectView()
++        self.lensEdgeEffectView.isUserInteractionEnabled = false
+         
+         self.filterContainerNode = ChatListSearchFiltersContainerNode()
+         self.paneContainerNode = ChatListSearchPaneContainerNode(context: context, animationCache: animationCache, animationRenderer: animationRenderer, updatedPresentationData: updatedPresentationData, peersFilter: self.peersFilter, requestPeerType: self.requestPeerType, excludedPeerIds: self.excludedPeerIds, location: location, communityId: communityId, searchQuery: self.searchQuery.get(), searchOptions: self.searchOptions.get(), navigationController: navigationController, parentController: parentController())
+@@ -376,9 +389,20 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+             parentController()?.view.endEditing(true)
+         }
+         
++        interaction.searchLensStatusUpdated = { [weak self] key, status in
++            guard let self, self.lensStatuses[key] != status else {
++                return
++            }
++            self.lensStatuses[key] = status
++            self.scheduleLensLayout()
++        }
++        
+         self.view.addSubview(self.edgeEffectView)
+         
+         self.addSubnode(self.filterContainerNode)
++        if displaySearchFilters, communityId == nil, requestPeerType == nil, filter.isEmpty, case .chatList(.root) = location {
++            self.setupLens(folder: lensFolder)
++        }
+         self.filterContainerNode.filterPressed = { [weak self] filter in
+             guard let strongSelf = self else {
+                 return
+@@ -427,6 +451,13 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+             
+             if let key = key {
+                 strongSelf.paneContainerNode.requestSelectPane(key)
++            } else if let lensController = strongSelf.lensController {
++                if let date {
++                    lensController.setDate(date)
++                } else if let peer {
++                    lensController.setChat(id: peer.0, title: peer.2)
++                }
++                strongSelf.setQuery?(nil, [], "")
+             } else {
+                 strongSelf.updateSearchOptions(strongSelf.currentSearchOptions.withUpdatedDate(date).withUpdatedPeer(peer), clearQuery: true)
+             }
+@@ -667,6 +698,11 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+             self.paneContainerNode.location = self.location
+         }
+         
++        if self.lensController != nil {
++            // The conditions are in the row, not in the field.
++            return
++        }
++        
+         if !tokensIdSet.contains(ChatListTokenId.date.rawValue) && updatedOptions?.date != nil {
+              updatedOptions = updatedOptions?.withUpdatedDate(nil)
+         }
+@@ -710,7 +746,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+             tokens.append(SearchBarToken(id: ChatListTokenId.peer.rawValue, icon: image, title: peerName, permanent: false))
+         }
+         
+-        if let (_, _, dateTitle) = options?.date {
++        if self.lensController == nil, let (_, _, dateTitle) = options?.date {
+             tokens.append(SearchBarToken(id: ChatListTokenId.date.rawValue, icon: UIImage(bundleImageName: "Chat List/Search/Calendar"), title: dateTitle, permanent: false))
+             
+             self.suggestedDates.set(.single([]))
+@@ -723,6 +759,124 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+         }
+     }
+     
++    private func setupLens(folder: (Int32, String)?) {
++        let lensController = ChatListSearchLensController(context: self.context, folder: folder, presentationData: { [unowned self] in
++            return self.presentationData
++        }, present: { [weak self] controller in
++            self?.present?(controller, nil)
++        }, dismissInput: { [weak self] in
++            self?.dismissInput()
++        })
++        self.lensController = lensController
++        self.view.addSubview(self.lensEdgeEffectView)
++        
++        lensController.conditionsUpdated = { [weak self] in
++            self?.applyLensConditions()
++        }
++        lensController.appearanceUpdated = { [weak self] in
++            self?.scheduleLensLayout()
++        }
++        lensController.selectType = { [weak self] key in
++            guard let self, self.paneContainerNode.currentPaneKey != key else {
++                return
++            }
++            self.paneContainerNode.requestSelectPane(key)
++        }
++        lensController.setQuery = { [weak self] query in
++            self?.setQuery?(nil, [], query)
++            self?.searchTextUpdated(text: query)
++        }
++        lensController.getFoundMessages = { [weak self] in
++            guard let self else {
++                return []
++            }
++            return self.currentMessages.1.values.sorted(by: { $0.index > $1.index })
++        }
++        self.applyLensConditions()
++    }
++    
++    private func applyLensConditions() {
++        guard let lensController = self.lensController else {
++            return
++        }
++        let options = self.currentSearchOptions.withUpdatedDate(lensController.date).withUpdatedLensScope(lensController.scope)
++        self.searchOptionsValue = options.isEmpty ? nil : options
++        self.searchOptions.set(.single(self.searchOptionsValue))
++        if options.date != nil {
++            self.suggestedDates.set(.single([]))
++        }
++        if lensController.isLimited, let key = self.paneContainerNode.currentPaneKey, !defaultAvailableSearchPanes(isForum: false, hasDownloads: false, hasPublicPosts: false, isLimited: true).contains(key) {
++            self.paneContainerNode.requestSelectPane(.chats)
++        }
++        self.scheduleLensLayout()
++    }
++    
++    /// The row's height may change, and the results with it: a layout, once for all the changes made in one go.
++    private func scheduleLensLayout() {
++        guard self.lensController != nil, self.validLayout != nil, !self.isLensLayoutScheduled else {
++            return
++        }
++        self.isLensLayoutScheduled = true
++        DispatchQueue.main.async { [weak self] in
++            guard let self else {
++                return
++            }
++            self.isLensLayoutScheduled = false
++            if let (layout, navigationBarHeight) = self.validLayout {
++                self.containerLayoutUpdated(layout, navigationBarHeight: navigationBarHeight, transition: .animated(duration: 0.3, curve: .spring))
++            }
++        }
++    }
++    
++    /// Lays the row out and returns the room it takes under the search field.
++    private func updateLens(layout: ContainerViewLayout, topInset: CGFloat, transition: ContainedViewLayoutTransition) -> CGFloat {
++        guard let lensController = self.lensController else {
++            return 0.0
++        }
++        let key = self.paneContainerNode.currentPaneKey ?? .chats
++        lensController.updateType(key)
++        
++        let origin = CGPoint(x: 0.0, y: topInset - ChatListSearchLensComponent.rowOverlap)
++        let size = self.lensView.update(
++            transition: ComponentTransition(transition),
++            component: AnyComponent(ChatListSearchLensComponent(
++                theme: self.presentationData.theme,
++                chips: lensController.chips,
++                status: lensController.isLimited ? self.lensStatuses[key].flatMap(lensController.statusLine) : nil,
++                sideInsets: UIEdgeInsets(top: 0.0, left: layout.safeInsets.left, bottom: 0.0, right: layout.safeInsets.right),
++                action: { [weak self] id, sourceView in
++                    self?.lensController?.chipPressed(id: id, sourceView: sourceView)
++                },
++                longPressAction: { [weak self] id, sourceView in
++                    self?.lensController?.chipLongPressed(id: id, sourceView: sourceView)
++                },
++                retry: { [weak self] in
++                    guard let self else {
++                        return
++                    }
++                    self.paneContainerNode.currentPane?.node.retryLensSearch()
++                }
++            )),
++            environment: {},
++            containerSize: CGSize(width: layout.size.width, height: 100.0)
++        )
++        let frame = CGRect(origin: origin, size: size)
++        if let lensView = self.lensView.view {
++            if lensView.superview == nil {
++                self.view.addSubview(lensView)
++                lensView.frame = frame
++            } else {
++                transition.updateFrame(view: lensView, frame: frame)
++            }
++        }
++        
++        let effectFrame = CGRect(origin: CGPoint(), size: CGSize(width: layout.size.width, height: frame.maxY + 16.0))
++        transition.updateFrame(view: self.lensEdgeEffectView, frame: effectFrame)
++        self.lensEdgeEffectView.update(content: self.presentationData.theme.list.plainBackgroundColor, alpha: 1.0, rect: effectFrame, edge: .top, edgeSize: 20.0, transition: ComponentTransition(transition))
++        
++        return frame.maxY - topInset
++    }
++    
+     private func updateTheme(theme: PresentationTheme) {
+         self.backgroundColor = self.peersFilter.contains(.excludeRecent) ? nil : theme.chatList.backgroundColor
+         
+@@ -740,6 +894,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+         
+         self.searchQuery.set(.single(searchQuery))
+         self.searchQueryValue = searchQuery
++        self.lensController?.updateQuery(text)
+         
+         self.suggestedDates.set(.single(suggestDates(for: text, strings: self.presentationData.strings, dateTimeFormat: self.presentationData.dateTimeFormat)))
+     }
+@@ -778,8 +933,12 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+         self.selectedFilterPromise.set(.single(self.selectedFilter))
+         self.transitionFraction = transitionFraction
+         
+-        if let (layout, _) = self.validLayout {
++        if let (layout, navigationBarHeight) = self.validLayout {
+             self.updateFilterContainerNode(layout: layout, transition: transition)
++            if let lensController = self.lensController, lensController.type != key {
++                let _ = self.updateLens(layout: layout, topInset: navigationBarHeight + self.additionalTopInset, transition: transition)
++                self.scheduleLensLayout()
++            }
+         }
+     }
+     
+@@ -869,7 +1028,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+         if let suggestedFilters = self.suggestedFilters, !suggestedFilters.isEmpty {
+             filters = suggestedFilters
+         } else {
+-            filters = defaultAvailableSearchPanes(isForum: isForum, hasDownloads: self.hasDownloads, hasPublicPosts: self.showPublicPostsTab).map(\.filter)
++            filters = defaultAvailableSearchPanes(isForum: isForum, hasDownloads: self.hasDownloads, hasPublicPosts: self.showPublicPostsTab, isLimited: self.lensController?.isLimited ?? false).map(\.filter)
+         }
+         
+         self.filterContainerNode.update(size: self.filterContainerFrame(layout: layout).size, sideInset: 0.0, filters: filters.map { .filter($0) }, displayGlobalPostsNewBadge: self.displayGlobalPostsNewBadge, selectedFilter: self.selectedFilter?.id, transitionFraction: self.transitionFraction, presentationData: self.presentationData, transition: .animated(duration: 0.4, curve: .spring))
+@@ -881,7 +1040,8 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+         let isFirstTime = self.validLayout == nil
+         self.validLayout = (layout, navigationBarHeight)
+         
+-        let topInset = navigationBarHeight + self.additionalTopInset
++        var topInset = navigationBarHeight + self.additionalTopInset
++        topInset += self.updateLens(layout: layout, topInset: topInset, transition: isFirstTime ? .immediate : transition)
+         
+         transition.updateFrame(node: self.filterContainerNode, frame: self.filterContainerFrame(layout: layout))
+         self.updateFilterContainerNode(layout: layout, transition: transition)
+@@ -1062,7 +1222,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+             isForum = true
+         }
+         if self.displaySearchFilters {
+-            availablePanes = defaultAvailableSearchPanes(isForum: isForum, hasDownloads: self.hasDownloads, hasPublicPosts: self.hasPublicPostsTab)
++            availablePanes = defaultAvailableSearchPanes(isForum: isForum, hasDownloads: self.hasDownloads, hasPublicPosts: self.hasPublicPostsTab, isLimited: self.lensController?.isLimited ?? false)
+         } else {
+             availablePanes = isForum ? [.topics] : [.chats]
+         }
+diff --git a/submodules/ChatListUI/Sources/ChatListSearchLensComponent.swift b/submodules/ChatListUI/Sources/ChatListSearchLensComponent.swift
+new file mode 100644
+index 00000000..dae8c2b7
+--- /dev/null
++++ b/submodules/ChatListUI/Sources/ChatListSearchLensComponent.swift
+@@ -0,0 +1,451 @@
++import Foundation
++import UIKit
++import Display
++import TelegramPresentationData
++import ComponentFlow
++
++/// The conditions of a chat list search as a scrolling row of capsules under the search field, and below it how complete
++/// the results are.
++final class ChatListSearchLensComponent: Component {
++    /// The room the row takes under the search field: it reaches 8pt up into the field's bottom padding.
++    static let rowHeight: CGFloat = 40.0
++    static let rowOverlap: CGFloat = 8.0
++    static let statusHeight: CGFloat = 24.0
++
++    enum ChipId: Hashable {
++        case saved(Int32)
++        case folder
++        case chats
++        case author
++        case period
++        case type
++        case save
++    }
++
++    struct Chip: Equatable {
++        enum Icon: Equatable {
++            case star
++        }
++
++        var id: ChipId
++        var title: String
++        var icon: Icon?
++        var isActive: Bool
++        var hasMenu: Bool
++    }
++
++    struct Status: Equatable {
++        var text: String
++        /// The chat's name in the text: it is what gets shorter if the line does not fit, not the end of the phrase.
++        var nameRange: NSRange?
++        /// The title of the button that asks the silent chats again.
++        var retryTitle: String?
++
++        /// The text and the font size that fit the width: the name gets shorter first, then, on the narrowest screens, the
++        /// text smaller.
++        fileprivate func fitting(width: CGFloat) -> (text: String, fontSize: CGFloat) {
++            let fontSize: CGFloat = 13.0
++            func fits(_ text: String, _ fontSize: CGFloat) -> Bool {
++                return ceil((text as NSString).size(withAttributes: [.font: Font.regular(fontSize)]).width) <= width
++            }
++            guard let nameRange = self.nameRange, let range = Range(nameRange, in: self.text), !fits(self.text, fontSize) else {
++                return (self.text, fontSize)
++            }
++            for fontSize in [fontSize, 12.0, 11.0] {
++                var name = self.text[range]
++                while name.count > 4 {
++                    name = name.dropLast()
++                    let text = self.text.replacingCharacters(in: range, with: name.trimmingCharacters(in: .whitespaces) + "…")
++                    if fits(text, fontSize) {
++                        return (text, fontSize)
++                    }
++                }
++            }
++            return (self.text, 11.0)
++        }
++    }
++
++    let theme: PresentationTheme
++    let chips: [Chip]
++    let status: Status?
++    let sideInsets: UIEdgeInsets
++    let action: (ChipId, UIView) -> Void
++    let longPressAction: (ChipId, UIView) -> Void
++    let retry: () -> Void
++
++    init(theme: PresentationTheme, chips: [Chip], status: Status?, sideInsets: UIEdgeInsets, action: @escaping (ChipId, UIView) -> Void, longPressAction: @escaping (ChipId, UIView) -> Void, retry: @escaping () -> Void) {
++        self.theme = theme
++        self.chips = chips
++        self.status = status
++        self.sideInsets = sideInsets
++        self.action = action
++        self.longPressAction = longPressAction
++        self.retry = retry
++    }
++
++    static func ==(lhs: ChatListSearchLensComponent, rhs: ChatListSearchLensComponent) -> Bool {
++        if lhs.theme !== rhs.theme {
++            return false
++        }
++        if lhs.chips != rhs.chips {
++            return false
++        }
++        if lhs.status != rhs.status {
++            return false
++        }
++        if lhs.sideInsets != rhs.sideInsets {
++            return false
++        }
++        return true
++    }
++
++    private static let chevronImage: UIImage? = generateImage(CGSize(width: 9.0, height: 6.0), rotatedContext: { size, context in
++        context.clear(CGRect(origin: CGPoint(), size: size))
++        context.setStrokeColor(UIColor.white.cgColor)
++        context.setLineWidth(1.5)
++        context.setLineCap(.round)
++        context.setLineJoin(.round)
++        context.move(to: CGPoint(x: 1.0, y: 1.0))
++        context.addLine(to: CGPoint(x: 4.5, y: 4.5))
++        context.addLine(to: CGPoint(x: 8.0, y: 1.0))
++        context.strokePath()
++    })?.withRenderingMode(.alwaysTemplate)
++
++    private static let starImage: UIImage? = generateImage(CGSize(width: 14.0, height: 14.0), rotatedContext: { size, context in
++        context.clear(CGRect(origin: CGPoint(), size: size))
++        context.setFillColor(UIColor.white.cgColor)
++        let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5 + 0.4)
++        for i in 0 ..< 10 {
++            let radius: CGFloat = i % 2 == 0 ? 6.8 : 3.0
++            let angle = -CGFloat.pi * 0.5 + CGFloat(i) * CGFloat.pi / 5.0
++            let point = CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius)
++            if i == 0 {
++                context.move(to: point)
++            } else {
++                context.addLine(to: point)
++            }
++        }
++        context.closePath()
++        context.fillPath()
++    })?.withRenderingMode(.alwaysTemplate)
++
++    private final class ChipView: UIView {
++        var action: (() -> Void)?
++        /// Without one, a long hold is an ordinary press.
++        var longPressAction: (() -> Void)? {
++            didSet {
++                self.longPressRecognizer?.isEnabled = self.longPressAction != nil
++            }
++        }
++
++        private var longPressRecognizer: UILongPressGestureRecognizer?
++        private let button: HighlightTrackingButton
++        private let background: UIView
++        private let label: ImmediateTextView
++        private let chevron: UIImageView
++        private let icon: UIImageView
++
++        override init(frame: CGRect) {
++            self.button = HighlightTrackingButton()
++            self.background = UIView()
++            self.background.isUserInteractionEnabled = false
++            self.label = ImmediateTextView()
++            self.label.isUserInteractionEnabled = false
++            self.chevron = UIImageView(image: ChatListSearchLensComponent.chevronImage)
++            self.icon = UIImageView(image: ChatListSearchLensComponent.starImage)
++
++            super.init(frame: frame)
++
++            self.addSubview(self.button)
++            self.button.addSubview(self.background)
++            self.button.addSubview(self.label)
++            self.button.addSubview(self.chevron)
++            self.button.addSubview(self.icon)
++            self.button.addTarget(self, action: #selector(self.pressed), for: .touchUpInside)
++            self.button.highligthedChanged = { [weak self] highlighted in
++                guard let self, self.bounds.width > 0.0 else {
++                    return
++                }
++                let scale: CGFloat = highlighted ? (self.bounds.width - 2.0) / self.bounds.width : 1.0
++                ContainedViewLayoutTransition.animated(duration: 0.2, curve: .easeInOut).updateTransformScale(layer: self.button.layer, scale: scale)
++            }
++            let longPressRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(self.longPressed(_:)))
++            longPressRecognizer.isEnabled = false
++            self.longPressRecognizer = longPressRecognizer
++            self.addGestureRecognizer(longPressRecognizer)
++        }
++
++        required init?(coder: NSCoder) {
++            preconditionFailure()
++        }
++
++        @objc private func pressed() {
++            self.action?()
++        }
++
++        @objc private func longPressed(_ recognizer: UILongPressGestureRecognizer) {
++            if case .began = recognizer.state, let longPressAction = self.longPressAction {
++                self.button.cancelTracking(with: nil)
++                longPressAction()
++            }
++        }
++
++        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
++            var mappedPoint = point
++            if self.bounds.insetBy(dx: -4.0, dy: 0.0).contains(point) {
++                mappedPoint = self.bounds.center
++            }
++            return super.hitTest(mappedPoint, with: event)
++        }
++
++        /// The chip's width and the frames inside it. The parent sets the chip's own frame.
++        func update(chip: Chip, theme: PresentationTheme, height: CGFloat, transition: ComponentTransition) -> CGSize {
++            let backgroundColor: UIColor
++            let textColor: UIColor
++            if chip.isActive {
++                backgroundColor = theme.list.itemCheckColors.fillColor
++                textColor = theme.list.itemCheckColors.foregroundColor
++            } else {
++                backgroundColor = theme.overallDarkAppearance ? UIColor(white: 1.0, alpha: 0.1) : theme.rootController.navigationSearchBar.inputFillColor
++                textColor = theme.list.itemPrimaryTextColor
++            }
++
++            self.label.attributedText = NSAttributedString(string: chip.title, font: Font.medium(14.0), textColor: textColor)
++            let labelSize = self.label.updateLayout(CGSize(width: 180.0, height: height))
++
++            let sideInset: CGFloat = 12.0
++            var x = sideInset
++            self.icon.isHidden = chip.icon == nil
++            self.icon.tintColor = theme.list.itemAccentColor
++            if chip.icon != nil {
++                self.icon.frame = CGRect(origin: CGPoint(x: x - 2.0, y: floor((height - 14.0) * 0.5)), size: CGSize(width: 14.0, height: 14.0))
++                x += 16.0
++            }
++            // The text starts at the chip's left edge, so a longer or shorter one takes its size at once.
++            self.label.frame = CGRect(origin: CGPoint(x: x, y: floorToScreenPixels((height - labelSize.height) * 0.5)), size: labelSize)
++            x += labelSize.width
++            self.chevron.isHidden = !chip.hasMenu
++            self.chevron.tintColor = chip.isActive ? textColor.withMultipliedAlpha(0.8) : theme.list.itemSecondaryTextColor
++            if chip.hasMenu {
++                x += 5.0
++                transition.setFrame(view: self.chevron, frame: CGRect(origin: CGPoint(x: x, y: floorToScreenPixels((height - 6.0) * 0.5) + 0.5), size: CGSize(width: 9.0, height: 6.0)))
++                x += 9.0
++            }
++
++            let size = CGSize(width: ceil(x + sideInset), height: height)
++            let capsuleHeight: CGFloat = 30.0
++            transition.setBackgroundColor(view: self.background, color: backgroundColor)
++            self.background.layer.cornerRadius = capsuleHeight * 0.5
++            transition.setFrame(view: self.background, frame: CGRect(origin: CGPoint(x: 0.0, y: floor((height - capsuleHeight) * 0.5)), size: CGSize(width: size.width, height: capsuleHeight)))
++            transition.setBounds(view: self.button, bounds: CGRect(origin: CGPoint(), size: size))
++            transition.setPosition(view: self.button, position: CGPoint(x: size.width * 0.5, y: size.height * 0.5))
++
++            self.button.accessibilityLabel = chip.title
++            self.button.accessibilityTraits = chip.isActive ? [.button, .selected] : [.button]
++            return size
++        }
++    }
++
++    private final class RowScrollView: UIScrollView {
++        /// By default a drag that starts on a button does not scroll.
++        override func touchesShouldCancel(in view: UIView) -> Bool {
++            return true
++        }
++    }
++
++    final class View: UIView {
++        private let scrollView: RowScrollView
++        private var chipViews: [ChipId: ChipView] = [:]
++        private let statusLabel: ImmediateTextView
++        private let retryButton: HighlightTrackingButton
++        private let retryLabel: ImmediateTextView
++
++        private var component: ChatListSearchLensComponent?
++        /// The chip whose menu was opened last: when its choice changes, the row shows it and its neighbours.
++        private var revealedChipId: ChipId?
++
++        override init(frame: CGRect) {
++            self.scrollView = RowScrollView()
++            self.scrollView.showsVerticalScrollIndicator = false
++            self.scrollView.showsHorizontalScrollIndicator = false
++            self.scrollView.alwaysBounceVertical = false
++            self.scrollView.alwaysBounceHorizontal = true
++            self.scrollView.scrollsToTop = false
++            self.scrollView.delaysContentTouches = false
++            self.scrollView.canCancelContentTouches = true
++            self.scrollView.contentInsetAdjustmentBehavior = .never
++            self.scrollView.disablesInteractiveTransitionGestureRecognizer = true
++            self.scrollView.clipsToBounds = false
++
++            self.statusLabel = ImmediateTextView()
++            self.statusLabel.isUserInteractionEnabled = false
++            self.retryButton = HighlightTrackingButton()
++            self.retryLabel = ImmediateTextView()
++            self.retryLabel.isUserInteractionEnabled = false
++
++            super.init(frame: frame)
++
++            self.addSubview(self.scrollView)
++            self.addSubview(self.statusLabel)
++            self.addSubview(self.retryButton)
++            self.retryButton.addSubview(self.retryLabel)
++            self.retryButton.addTarget(self, action: #selector(self.retryPressed), for: .touchUpInside)
++            self.retryButton.highligthedChanged = { [weak self] highlighted in
++                guard let self else {
++                    return
++                }
++                self.retryLabel.alpha = highlighted ? 0.4 : 1.0
++            }
++        }
++
++        required init?(coder: NSCoder) {
++            preconditionFailure()
++        }
++
++        @objc private func retryPressed() {
++            self.component?.retry()
++        }
++
++        /// What a menu opens from.
++        func chipView(id: ChipId) -> UIView? {
++            return self.chipViews[id]
++        }
++
++        override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
++            guard let result = super.hitTest(point, with: event), result !== self else {
++                return nil
++            }
++            return result
++        }
++
++        func update(component: ChatListSearchLensComponent, availableSize: CGSize, transition: ComponentTransition) -> CGSize {
++            let previousChips = self.component?.chips
++            self.component = component
++
++            // A condition that came from elsewhere (a suggested date, a results tab) is shown too.
++            if self.revealedChipId == nil, let previousChips {
++                self.revealedChipId = component.chips.first(where: { chip in
++                    return chip.isActive && previousChips.contains(where: { $0.id == chip.id && !$0.isActive })
++                })?.id
++            }
++
++            let rowHeight = ChatListSearchLensComponent.rowHeight
++            let spacing: CGFloat = 8.0
++            let contentInset: CGFloat = 16.0
++            var x = component.sideInsets.left + contentInset
++            var validIds = Set<ChipId>()
++            for chip in component.chips {
++                let id = chip.id
++                validIds.insert(id)
++                var chipTransition = transition
++                let chipView: ChipView
++                if let current = self.chipViews[id] {
++                    chipView = current
++                } else {
++                    chipTransition = .immediate
++                    chipView = ChipView(frame: CGRect())
++                    self.chipViews[id] = chipView
++                    self.scrollView.addSubview(chipView)
++                    if !transition.animation.isImmediate {
++                        chipView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
++                    }
++                }
++                chipView.action = { [weak self, weak chipView] in
++                    guard let self, let chipView else {
++                        return
++                    }
++                    self.revealedChipId = id
++                    self.component?.action(id, chipView)
++                }
++                if case .saved = id {
++                    chipView.longPressAction = { [weak self, weak chipView] in
++                        guard let self, let chipView else {
++                            return
++                        }
++                        self.component?.longPressAction(id, chipView)
++                    }
++                }
++                let chipSize = chipView.update(chip: chip, theme: component.theme, height: rowHeight, transition: chipTransition)
++                chipTransition.setFrame(view: chipView, frame: CGRect(origin: CGPoint(x: x, y: 0.0), size: chipSize))
++                x += chipSize.width + spacing
++            }
++            for (id, chipView) in self.chipViews where !validIds.contains(id) {
++                self.chipViews.removeValue(forKey: id)
++                transition.setAlpha(view: chipView, alpha: 0.0, completion: { [weak chipView] _ in
++                    chipView?.removeFromSuperview()
++                })
++            }
++            self.scrollView.frame = CGRect(origin: CGPoint(), size: CGSize(width: availableSize.width, height: rowHeight))
++            let contentSize = CGSize(width: max(availableSize.width, x - spacing + contentInset + component.sideInsets.right), height: rowHeight)
++            if self.scrollView.contentSize != contentSize {
++                self.scrollView.contentSize = contentSize
++            }
++            if !self.scrollView.isTracking, !self.scrollView.isDecelerating {
++                let maxOffset = max(0.0, contentSize.width - availableSize.width)
++                var offset = self.scrollView.bounds.minX
++                if let id = self.revealedChipId, previousChips?.first(where: { $0.id == id }) != component.chips.first(where: { $0.id == id }) {
++                    self.revealedChipId = nil
++                    if let index = component.chips.firstIndex(where: { $0.id == id }), let chipView = self.chipViews[id] {
++                        // The next one whole: after the type it is "Save", which must not be missed.
++                        var maxX = chipView.frame.maxX
++                        if index + 1 < component.chips.count, let nextView = self.chipViews[component.chips[index + 1].id] {
++                            maxX = nextView.frame.maxX
++                        }
++                        let previousChipEdge: CGFloat = 40.0
++                        offset = max(offset, maxX + contentInset + component.sideInsets.right - availableSize.width)
++                        offset = min(offset, max(0.0, chipView.frame.minX - previousChipEdge - component.sideInsets.left))
++                    }
++                }
++                if let previousChips, component.chips.contains(where: { chip in
++                    if case .saved = chip.id {
++                        return !previousChips.contains(where: { $0.id == chip.id })
++                    }
++                    return false
++                }) {
++                    // Saved searches come first in the row: where they appear, they are seen, however far it was scrolled.
++                    offset = 0.0
++                }
++                offset = min(offset, maxOffset)
++                if offset != self.scrollView.bounds.minX {
++                    transition.setBounds(view: self.scrollView, bounds: CGRect(origin: CGPoint(x: offset, y: 0.0), size: self.scrollView.bounds.size))
++                }
++            }
++
++            var height = rowHeight
++            if let status = component.status {
++                let left = component.sideInsets.left + contentInset
++                var right = availableSize.width - component.sideInsets.right - contentInset
++                var retrySize: CGSize?
++                if let retryTitle = status.retryTitle {
++                    self.retryLabel.attributedText = NSAttributedString(string: retryTitle, font: Font.semibold(13.0), textColor: component.theme.list.itemAccentColor)
++                    let size = self.retryLabel.updateLayout(CGSize(width: 120.0, height: 20.0))
++                    retrySize = size
++                    right -= size.width + 8.0
++                }
++                let (statusText, statusFontSize) = status.fitting(width: right - left)
++                self.statusLabel.attributedText = NSAttributedString(string: statusText, font: Font.regular(statusFontSize), textColor: component.theme.list.itemSecondaryTextColor)
++                let statusSize = self.statusLabel.updateLayout(CGSize(width: right - left, height: 20.0))
++                self.statusLabel.frame = CGRect(origin: CGPoint(x: left, y: rowHeight + floorToScreenPixels((ChatListSearchLensComponent.statusHeight - statusSize.height) * 0.5)), size: statusSize)
++                if let retrySize {
++                    self.retryButton.frame = CGRect(origin: CGPoint(x: self.statusLabel.frame.maxX, y: rowHeight - 4.0), size: CGSize(width: retrySize.width + 24.0, height: ChatListSearchLensComponent.statusHeight + 8.0))
++                    self.retryLabel.frame = CGRect(origin: CGPoint(x: 8.0, y: floorToScreenPixels((self.retryButton.bounds.height - retrySize.height) * 0.5)), size: retrySize)
++                }
++                self.retryButton.isHidden = retrySize == nil
++                self.retryButton.accessibilityLabel = status.retryTitle
++                height += ChatListSearchLensComponent.statusHeight
++            } else {
++                self.retryButton.isHidden = true
++            }
++            transition.setAlpha(view: self.statusLabel, alpha: component.status == nil ? 0.0 : 1.0)
++            return CGSize(width: availableSize.width, height: height)
++        }
++    }
++
++    func makeView() -> View {
++        return View(frame: CGRect())
++    }
++
++    func update(view: View, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
++        return view.update(component: self, availableSize: availableSize, transition: transition)
++    }
++}
+diff --git a/submodules/ChatListUI/Sources/ChatListSearchLensController.swift b/submodules/ChatListUI/Sources/ChatListSearchLensController.swift
+new file mode 100644
+index 00000000..bfc3226f
+--- /dev/null
++++ b/submodules/ChatListUI/Sources/ChatListSearchLensController.swift
+@@ -0,0 +1,632 @@
++import Foundation
++import UIKit
++import Display
++import SwiftSignalKit
++import TelegramCore
++import TelegramPresentationData
++import TelegramUIPreferences
++import AccountContext
++import ContextUI
++import ComponentFlow
++import PromptUI
++import UndoUI
++
++private final class ChatListSearchLensReferenceContentSource: ContextReferenceContentSource {
++    private weak var sourceView: UIView?
++
++    let keepInPlace: Bool = true
++
++    init(sourceView: UIView) {
++        self.sourceView = sourceView
++    }
++
++    func transitionInfo() -> ContextControllerReferenceViewInfo? {
++        guard let sourceView = self.sourceView else {
++            return nil
++        }
++        // The capsule is 30pt of the chip's 40.
++        return ContextControllerReferenceViewInfo(referenceView: sourceView, contentAreaInScreenSpace: mainWindowScreenBounds, insets: UIEdgeInsets(top: 5.0, left: 0.0, bottom: 5.0, right: 0.0), actionsPosition: .bottom)
++    }
++}
++
++/// The row of conditions under the chat list's search field: what is chosen, the menus that choose it, and the saved
++/// searches. The search itself reads `scope` and `date`; the type is the results' tab, so it has no copy here.
++final class ChatListSearchLensController {
++    private static let maxChats = 50
++    private static let maxNameLength = 32
++
++    struct Folder: Equatable {
++        var id: Int32
++        var title: String
++    }
++
++    struct Period: Equatable {
++        var minDate: Int32?
++        var maxDate: Int32
++        var title: String
++        /// Set for the menu's periods; a date suggested by the typed words has none.
++        var lastDays: Int32?
++    }
++
++    private struct Conditions: Equatable {
++        var folder: Folder?
++        /// Nil for all chats.
++        var chats: [SavedSearchLens.Peer]?
++        var author: SavedSearchLens.Peer?
++        var period: Period?
++    }
++
++    private let context: AccountContext
++    private let getPresentationData: () -> PresentationData
++    private let present: (ViewController) -> Void
++    private let dismissInput: () -> Void
++
++    /// The conditions changed: the search has to run again.
++    var conditionsUpdated: (() -> Void)?
++    /// Only what the row shows changed.
++    var appearanceUpdated: (() -> Void)?
++    var selectType: ((ChatListSearchPaneKey) -> Void)?
++    var setQuery: ((String) -> Void)?
++    var getFoundMessages: (() -> [EngineMessage])?
++
++    private var conditions: Conditions
++    private(set) var query: String = ""
++    private(set) var type: ChatListSearchPaneKey = .chats
++
++    private var folders: [ChatListFilter] = []
++    private var saved: [SavedSearchLens] = []
++    private var folderChats: EngineSearchScopeChats?
++    /// The menu to open once the chats are known.
++    private var openMenuWithFolderChats: (() -> Void)?
++
++    private var settingsDisposable: Disposable?
++    private var foldersDisposable: Disposable?
++    private let folderChatsDisposable = MetaDisposable()
++
++    init(context: AccountContext, folder: (Int32, String)?, presentationData: @escaping () -> PresentationData, present: @escaping (ViewController) -> Void, dismissInput: @escaping () -> Void) {
++        self.context = context
++        self.getPresentationData = presentationData
++        self.present = present
++        self.dismissInput = dismissInput
++        self.conditions = Conditions(folder: folder.flatMap { Folder(id: $0.0, title: $0.1) })
++
++        self.settingsDisposable = (searchLensSettings(engine: context.engine)
++        |> deliverOnMainQueue).startStrict(next: { [weak self] settings in
++            guard let self else {
++                return
++            }
++            self.saved = settings.saved
++            self.appearanceUpdated?()
++        })
++        self.foldersDisposable = (context.engine.peers.updatedChatListFilters()
++        |> deliverOnMainQueue).startStrict(next: { [weak self] folders in
++            guard let self else {
++                return
++            }
++            self.folders = folders
++            self.appearanceUpdated?()
++        })
++        if self.isLimited {
++            self.loadFolderChats()
++        }
++    }
++
++    deinit {
++        self.settingsDisposable?.dispose()
++        self.foldersDisposable?.dispose()
++        self.folderChatsDisposable.dispose()
++    }
++
++    private var strings: PresentationStrings {
++        return self.getPresentationData().strings
++    }
++
++    // MARK: What the search reads
++
++    /// Whether only some of the account's chats are searched. Without it, the search is the usual global one.
++    var isLimited: Bool {
++        return self.conditions.folder != nil || self.conditions.chats != nil || self.conditions.author != nil
++    }
++
++    var scope: ChatListSearchLensScope? {
++        guard self.isLimited else {
++            return nil
++        }
++        return ChatListSearchLensScope(peerIds: self.conditions.chats?.map(\.id) ?? self.folderChats?.peers.map(\.id), authorId: self.conditions.author?.id)
++    }
++
++    var date: (Int32?, Int32, String)? {
++        return self.conditions.period.flatMap { ($0.minDate, $0.maxDate, $0.title) }
++    }
++
++    // MARK: Changes from outside the row
++
++    func updateQuery(_ query: String) {
++        if self.query != query {
++            self.query = query
++            self.appearanceUpdated?()
++        }
++    }
++
++    func updateType(_ type: ChatListSearchPaneKey) {
++        self.type = type
++    }
++
++    /// A date suggested by the typed words.
++    func setDate(_ date: (Int32?, Int32, String)) {
++        self.updateConditions { conditions in
++            conditions.period = Period(minDate: date.0, maxDate: date.1, title: date.2, lastDays: nil)
++        }
++    }
++
++    /// A chat suggested by the typed words: the search is limited to it.
++    func setChat(id: EnginePeer.Id, title: String) {
++        let isInFolder = self.folderChats?.peers.contains(where: { $0.id == id }) ?? false
++        self.updateConditions { conditions in
++            if !isInFolder {
++                conditions.folder = nil
++            }
++            conditions.chats = [SavedSearchLens.Peer(id: id, title: title)]
++        }
++    }
++
++    private func updateConditions(_ f: (inout Conditions) -> Void) {
++        let previous = self.conditions
++        f(&self.conditions)
++        if self.conditions == previous {
++            return
++        }
++        if self.conditions.folder?.id != previous.folder?.id {
++            self.folderChats = nil
++            self.folderChatsDisposable.set(nil)
++            self.openMenuWithFolderChats = nil
++        }
++        if self.isLimited, self.folderChats == nil {
++            self.loadFolderChats()
++        }
++        self.conditionsUpdated?()
++    }
++
++    /// Reads the chats' last messages, so it waits until they are needed: the usual search in all chats never needs them.
++    private func loadFolderChats() {
++        let context = self.context
++        let folderId = self.conditions.folder?.id
++        self.folderChatsDisposable.set((context.engine.peers.currentChatListFilters()
++        |> take(1)
++        |> mapToSignal { folders -> Signal<EngineSearchScopeChats, NoError> in
++            for folder in folders {
++                if case let .filter(id, _, _, data) = folder, id == folderId {
++                    return context.engine.messages.searchScopeChats(predicate: chatListFilterPredicate(filter: data, accountPeerId: context.account.peerId), limit: ChatListSearchLensController.maxChats)
++                }
++            }
++            return context.engine.messages.searchScopeChats(predicate: nil, limit: ChatListSearchLensController.maxChats)
++        }
++        |> deliverOnMainQueue).startStrict(next: { [weak self] folderChats in
++            guard let self else {
++                return
++            }
++            self.folderChats = folderChats
++            if self.isLimited {
++                self.conditionsUpdated?()
++            } else {
++                self.appearanceUpdated?()
++            }
++            if let openMenu = self.openMenuWithFolderChats {
++                self.openMenuWithFolderChats = nil
++                openMenu()
++            }
++        }))
++    }
++
++    /// The menus of chats and people open once there is something to choose from.
++    private func withFolderChats(_ openMenu: @escaping () -> Void) {
++        if self.folderChats != nil {
++            openMenu()
++        } else {
++            self.openMenuWithFolderChats = openMenu
++            self.loadFolderChats()
++        }
++    }
++
++    // MARK: The row
++
++    private func periodTitle(lastDays: Int32) -> String {
++        switch lastDays {
++        case 7:
++            return self.strings.SearchLens_Last7Days
++        case 30:
++            return self.strings.SearchLens_Last30Days
++        default:
++            return self.strings.SearchLens_LastYear
++        }
++    }
++
++    private func typeTitle(_ type: ChatListSearchPaneKey) -> String? {
++        switch type {
++        case .media:
++            return self.strings.ChatList_Search_FilterMedia
++        case .links:
++            return self.strings.ChatList_Search_FilterLinks
++        case .files:
++            return self.strings.ChatList_Search_FilterFiles
++        case .music:
++            return self.strings.ChatList_Search_FilterMusic
++        case .voice:
++            return self.strings.ChatList_Search_FilterVoice
++        default:
++            return nil
++        }
++    }
++
++    private func typeId(_ type: ChatListSearchPaneKey) -> String? {
++        switch type {
++        case .media:
++            return "media"
++        case .links:
++            return "links"
++        case .files:
++            return "files"
++        case .music:
++            return "music"
++        case .voice:
++            return "voice"
++        default:
++            return nil
++        }
++    }
++
++    private static let types: [ChatListSearchPaneKey] = [.media, .links, .files, .music, .voice]
++
++    private func title(of peer: EnginePeer) -> String {
++        if peer.id == self.context.account.peerId {
++            return self.strings.DialogList_SavedMessages
++        }
++        let presentationData = self.getPresentationData()
++        return peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
++    }
++
++    /// The current search as a saved one, whatever its name.
++    private func snapshot(id: Int32, name: String) -> SavedSearchLens {
++        return SavedSearchLens(id: id, name: name, query: self.query, folderId: self.conditions.folder?.id, chats: self.conditions.chats, author: self.conditions.author, lastDays: self.conditions.period?.lastDays, type: self.typeId(self.type))
++    }
++
++    var chips: [ChatListSearchLensComponent.Chip] {
++        let strings = self.strings
++        var result: [ChatListSearchLensComponent.Chip] = []
++
++        if self.query.isEmpty {
++            for item in self.saved {
++                result.append(ChatListSearchLensComponent.Chip(id: .saved(item.id), title: item.name, icon: .star, isActive: false, hasMenu: false))
++            }
++        }
++
++        result.append(ChatListSearchLensComponent.Chip(id: .folder, title: self.conditions.folder?.title ?? strings.SearchLens_AllChats, icon: nil, isActive: self.conditions.folder != nil, hasMenu: true))
++
++        let chatsTitle: String
++        if let chats = self.conditions.chats {
++            if chats.count == 1 {
++                chatsTitle = chats[0].title
++            } else {
++                chatsTitle = strings.SearchLens_ChatCount(Int32(chats.count))
++            }
++        } else if self.conditions.folder != nil, let folderChats = self.folderChats {
++            chatsTitle = strings.SearchLens_ChatCount(Int32(folderChats.totalCount))
++        } else {
++            chatsTitle = strings.SearchLens_Chats
++        }
++        result.append(ChatListSearchLensComponent.Chip(id: .chats, title: chatsTitle, icon: nil, isActive: self.conditions.chats != nil, hasMenu: true))
++
++        result.append(ChatListSearchLensComponent.Chip(id: .author, title: self.conditions.author.flatMap { strings.SearchLens_FromPerson($0.title).string } ?? strings.SearchLens_From, icon: nil, isActive: self.conditions.author != nil, hasMenu: true))
++        result.append(ChatListSearchLensComponent.Chip(id: .period, title: self.conditions.period?.title ?? strings.SearchLens_AnyTime, icon: nil, isActive: self.conditions.period != nil, hasMenu: true))
++        let typeTitle = self.typeTitle(self.type)
++        result.append(ChatListSearchLensComponent.Chip(id: .type, title: typeTitle ?? strings.SearchLens_AnyType, icon: nil, isActive: typeTitle != nil, hasMenu: true))
++
++        // A date from the typed words is a fixed one; a saved search counts its days from the day it is used.
++        let canSave = !self.query.isEmpty && !(self.conditions.period != nil && self.conditions.period?.lastDays == nil)
++        if canSave, !self.saved.contains(where: { self.snapshot(id: $0.id, name: $0.name) == $0 }) {
++            result.append(ChatListSearchLensComponent.Chip(id: .save, title: strings.SearchLens_Save, icon: .star, isActive: false, hasMenu: false))
++        }
++        return result
++    }
++
++    func statusLine(_ status: ChatListSearchLensStatus) -> ChatListSearchLensComponent.Status {
++        let strings = self.strings
++        if status.isSearching {
++            return ChatListSearchLensComponent.Status(text: strings.SearchLens_Searching, nameRange: nil, retryTitle: nil)
++        }
++        if !status.failedPeerIds.isEmpty {
++            if status.failedPeerIds.count == 1, let title = self.chatTitle(id: status.failedPeerIds[0]) {
++                let text = strings.SearchLens_NoResponse(title)
++                return ChatListSearchLensComponent.Status(text: text.string, nameRange: text.ranges.first?.range, retryTitle: strings.SearchLens_Retry)
++            }
++            return ChatListSearchLensComponent.Status(text: strings.SearchLens_NoResponseCount(Int32(status.failedPeerIds.count)), nameRange: nil, retryTitle: strings.SearchLens_Retry)
++        }
++        let totalCount = self.conditions.chats?.count ?? self.folderChats?.totalCount ?? status.answeredCount
++        return ChatListSearchLensComponent.Status(text: strings.SearchLens_Searched("\(status.answeredCount)", "\(max(totalCount, status.answeredCount))").string, nameRange: nil, retryTitle: nil)
++    }
++
++    private func chatTitle(id: EnginePeer.Id) -> String? {
++        if let peer = self.folderChats?.peers.first(where: { $0.id == id }) {
++            return self.title(of: peer)
++        }
++        return self.conditions.chats?.first(where: { $0.id == id })?.title
++    }
++
++    // MARK: Menus
++
++    func chipPressed(id: ChatListSearchLensComponent.ChipId, sourceView: UIView) {
++        self.openMenuWithFolderChats = nil
++        switch id {
++        case let .saved(id):
++            self.apply(savedId: id)
++        case .folder:
++            self.presentMenu(sourceView: sourceView, items: self.folderItems())
++        case .chats:
++            self.withFolderChats { [weak self, weak sourceView] in
++                guard let self, let sourceView, sourceView.window != nil else {
++                    return
++                }
++                self.presentMenu(sourceView: sourceView, items: self.chatItems())
++            }
++        case .author:
++            self.withFolderChats { [weak self, weak sourceView] in
++                guard let self, let sourceView, sourceView.window != nil else {
++                    return
++                }
++                self.presentMenu(sourceView: sourceView, items: self.authorItems())
++            }
++        case .period:
++            self.presentMenu(sourceView: sourceView, items: self.periodItems())
++        case .type:
++            self.presentMenu(sourceView: sourceView, items: self.typeItems())
++        case .save:
++            self.presentSavePrompt()
++        }
++    }
++
++    func chipLongPressed(id: ChatListSearchLensComponent.ChipId, sourceView: UIView) {
++        guard case let .saved(id) = id else {
++            return
++        }
++        let engine = self.context.engine
++        self.presentMenu(sourceView: sourceView, items: [
++            .action(ContextMenuActionItem(text: self.strings.SearchLens_Delete, textColor: .destructive, icon: { theme in
++                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor)
++            }, action: { _, f in
++                f(.default)
++                let _ = updateSearchLensSettings(engine: engine, { settings in
++                    var settings = settings
++                    settings.saved.removeAll(where: { $0.id == id })
++                    return settings
++                }).startStandalone()
++            }))
++        ])
++    }
++
++    private func presentMenu(sourceView: UIView, items: [ContextMenuItem]) {
++        self.dismissInput()
++        self.present(makeContextController(presentationData: self.getPresentationData(), source: .reference(ChatListSearchLensReferenceContentSource(sourceView: sourceView)), items: .single(ContextController.Items(content: .list(items))), gesture: nil))
++    }
++
++    private func choiceItem(title: String, isSelected: Bool, action: @escaping () -> Void) -> ContextMenuItem {
++        return .action(ContextMenuActionItem(text: title, textLayout: .singleLine, icon: { theme in
++            return isSelected ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
++        }, action: { _, f in
++            f(.default)
++            action()
++        }, accessibilityIsSelected: isSelected))
++    }
++
++    private func folderItems() -> [ContextMenuItem] {
++        var items: [ContextMenuItem] = []
++        let currentId = self.conditions.folder?.id
++        items.append(self.choiceItem(title: self.strings.SearchLens_AllChats, isSelected: currentId == nil, action: { [weak self] in
++            self?.setFolder(nil)
++        }))
++        var hasFolders = false
++        for folder in self.folders {
++            guard case let .filter(id, title, _, _) = folder else {
++                continue
++            }
++            if !hasFolders {
++                hasFolders = true
++                items.append(.separator)
++            }
++            items.append(self.choiceItem(title: title.text, isSelected: id == currentId, action: { [weak self] in
++                self?.setFolder(Folder(id: id, title: title.text))
++            }))
++        }
++        return items
++    }
++
++    private func setFolder(_ folder: Folder?) {
++        self.updateConditions { conditions in
++            if conditions.folder?.id != folder?.id {
++                conditions.chats = nil
++            }
++            conditions.folder = folder
++        }
++    }
++
++    private func chatItems() -> [ContextMenuItem] {
++        guard let folderChats = self.folderChats else {
++            return []
++        }
++        let isFolder = self.conditions.folder != nil
++        let allSelected = self.conditions.chats == nil
++        let selectedIds = Set(self.conditions.chats?.map(\.id) ?? [])
++
++        // The menu stays open while chats are ticked, showing each change.
++        func item(title: String, isSelected: Bool, update: @escaping (ChatListSearchLensController) -> Void) -> ContextMenuItem {
++            return .action(ContextMenuActionItem(text: title, textLayout: .singleLine, icon: { theme in
++                return isSelected ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
++            }, action: { [weak self] controller, _ in
++                guard let self else {
++                    return
++                }
++                update(self)
++                controller?.setItems(.single(ContextController.Items(content: .list(self.chatItems()))), minHeight: nil, animated: false)
++            }, accessibilityIsSelected: isSelected))
++        }
++
++        var items: [ContextMenuItem] = []
++        items.append(item(title: isFolder ? self.strings.SearchLens_AllFolderChats : self.strings.SearchLens_AllChats, isSelected: allSelected, update: { controller in
++            controller.updateConditions { conditions in
++                conditions.chats = nil
++            }
++        }))
++        items.append(.separator)
++        for peer in folderChats.peers {
++            let title = self.title(of: peer)
++            items.append(item(title: title, isSelected: isFolder && allSelected || selectedIds.contains(peer.id), update: { controller in
++                controller.toggleChat(id: peer.id)
++            }))
++        }
++        return items
++    }
++
++    /// In a folder all chats are ticked at first, and at least one stays; in the whole chat list none is.
++    private func toggleChat(id: EnginePeer.Id) {
++        guard let folderChats = self.folderChats else {
++            return
++        }
++        let all = folderChats.peers.map { SavedSearchLens.Peer(id: $0.id, title: self.title(of: $0)) }
++        let isFolder = self.conditions.folder != nil
++        var selectedIds: Set<EnginePeer.Id>
++        if let chats = self.conditions.chats {
++            selectedIds = Set(chats.map(\.id))
++        } else {
++            selectedIds = isFolder ? Set(all.map(\.id)) : Set()
++        }
++        if selectedIds.contains(id) {
++            if isFolder && selectedIds.count == 1 {
++                return
++            }
++            selectedIds.remove(id)
++        } else {
++            selectedIds.insert(id)
++        }
++        let chats = all.filter { selectedIds.contains($0.id) }
++        self.updateConditions { conditions in
++            conditions.chats = chats.isEmpty || chats.count == all.count ? nil : chats
++        }
++    }
++
++    private func authorItems() -> [ContextMenuItem] {
++        let accountPeerId = self.context.account.peerId
++        let currentId = self.conditions.author?.id
++
++        var people: [SavedSearchLens.Peer] = [SavedSearchLens.Peer(id: accountPeerId, title: self.strings.SearchLens_Me)]
++        var addedIds = Set([accountPeerId])
++        func add(_ peer: EnginePeer) {
++            guard case let .user(user) = peer, user.botInfo == nil, addedIds.insert(peer.id).inserted else {
++                return
++            }
++            people.append(SavedSearchLens.Peer(id: peer.id, title: peer.compactDisplayTitle))
++        }
++        for peer in self.folderChats?.authors ?? [] {
++            add(peer)
++        }
++        for message in self.getFoundMessages?() ?? [] {
++            if let author = message.author {
++                add(author)
++            }
++        }
++        if let author = self.conditions.author, addedIds.insert(author.id).inserted {
++            people.append(author)
++        }
++
++        var items: [ContextMenuItem] = []
++        items.append(self.choiceItem(title: self.strings.SearchLens_Anyone, isSelected: currentId == nil, action: { [weak self] in
++            self?.updateConditions { $0.author = nil }
++        }))
++        items.append(.separator)
++        for person in people {
++            items.append(self.choiceItem(title: person.title, isSelected: person.id == currentId, action: { [weak self] in
++                self?.updateConditions { $0.author = person }
++            }))
++        }
++        return items
++    }
++
++    private func period(lastDays: Int32) -> Period {
++        // No upper bound: what comes in later belongs to "the last days" too.
++        let now = Int32(Date().timeIntervalSince1970)
++        return Period(minDate: now - lastDays * 86400, maxDate: Int32.max - 1, title: self.periodTitle(lastDays: lastDays), lastDays: lastDays)
++    }
++
++    private func periodItems() -> [ContextMenuItem] {
++        var items: [ContextMenuItem] = []
++        items.append(self.choiceItem(title: self.strings.SearchLens_AnyTime, isSelected: self.conditions.period == nil, action: { [weak self] in
++            self?.updateConditions { $0.period = nil }
++        }))
++        if let period = self.conditions.period, period.lastDays == nil {
++            items.append(self.choiceItem(title: period.title, isSelected: true, action: {}))
++        }
++        for lastDays: Int32 in [7, 30, 365] {
++            items.append(self.choiceItem(title: self.periodTitle(lastDays: lastDays), isSelected: self.conditions.period?.lastDays == lastDays, action: { [weak self] in
++                guard let self else {
++                    return
++                }
++                let period = self.period(lastDays: lastDays)
++                self.updateConditions { $0.period = period }
++            }))
++        }
++        return items
++    }
++
++    private func typeItems() -> [ContextMenuItem] {
++        var items: [ContextMenuItem] = []
++        items.append(self.choiceItem(title: self.strings.SearchLens_AnyType, isSelected: self.typeTitle(self.type) == nil, action: { [weak self] in
++            self?.selectType?(.chats)
++        }))
++        for type in ChatListSearchLensController.types {
++            items.append(self.choiceItem(title: self.typeTitle(type) ?? "", isSelected: self.type == type, action: { [weak self] in
++                self?.selectType?(type)
++            }))
++        }
++        return items
++    }
++
++    // MARK: Saved searches
++
++    private func presentSavePrompt() {
++        let strings = self.strings
++        // A name that already tells the search apart: "mockup · Anna · Files".
++        let suggestedName = [self.query, self.conditions.author?.title, self.typeTitle(self.type)].compactMap { $0 }.joined(separator: " · ")
++        self.dismissInput()
++        self.present(promptController(context: self.context, text: strings.SearchLens_SaveTitle, titleFont: .bold, subtitle: strings.SearchLens_SaveText, value: String(suggestedName.prefix(ChatListSearchLensController.maxNameLength)), placeholder: strings.SearchLens_SavePlaceholder, characterLimit: ChatListSearchLensController.maxNameLength, apply: { [weak self] name in
++            guard let self, let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
++                return
++            }
++            let lens = self.snapshot(id: 0, name: name)
++            let _ = updateSearchLensSettings(engine: self.context.engine, { settings in
++                var settings = settings
++                let id = (settings.saved.map(\.id).max() ?? 0) + 1
++                settings.saved.insert(SavedSearchLens(id: id, name: lens.name, query: lens.query, folderId: lens.folderId, chats: lens.chats, author: lens.author, lastDays: lens.lastDays, type: lens.type), at: 0)
++                return settings
++            }).startStandalone()
++            self.present(UndoOverlayController(presentationData: self.getPresentationData(), content: .succeed(text: strings.SearchLens_Saved, timeout: 2.5, customUndoText: nil), elevatedLayout: false, action: { _ in return true }))
++        }))
++    }
++
++    private func apply(savedId: Int32) {
++        guard let lens = self.saved.first(where: { $0.id == savedId }) else {
++            return
++        }
++        var folder: Folder?
++        for item in self.folders {
++            if case let .filter(id, title, _, _) = item, id == lens.folderId {
++                folder = Folder(id: id, title: title.text)
++            }
++        }
++        let period = lens.lastDays.flatMap { self.period(lastDays: $0) }
++        self.updateConditions { conditions in
++            conditions = Conditions(folder: folder, chats: lens.chats, author: lens.author, period: period)
++        }
++        self.setQuery?(lens.query)
++        self.selectType?(ChatListSearchLensController.types.first(where: { self.typeId($0) == lens.type }) ?? .chats)
++        // Nothing is left to type: show the results.
++        self.dismissInput()
++    }
++}
+diff --git a/submodules/ChatListUI/Sources/ChatListSearchLensMessages.swift b/submodules/ChatListUI/Sources/ChatListSearchLensMessages.swift
+new file mode 100644
+index 00000000..690261d7
+--- /dev/null
++++ b/submodules/ChatListUI/Sources/ChatListSearchLensMessages.swift
+@@ -0,0 +1,77 @@
++import Foundation
++import SwiftSignalKit
++import TelegramCore
++
++/// The chats a chat list search is limited to by the row under the search field, and whose messages it looks for.
++struct ChatListSearchLensScope: Equatable {
++    /// Nil until the folder's chats are known.
++    var peerIds: [EnginePeer.Id]?
++    var authorId: EnginePeer.Id?
++}
++
++/// How a limited search went: whether every chat answered.
++struct ChatListSearchLensStatus: Equatable {
++    var isSearching: Bool
++    var answeredCount: Int
++    var failedPeerIds: [EnginePeer.Id]
++}
++
++/// One search in the chosen chats: its answers as they come, their next pages, and a retry of the chats that failed.
++/// Main thread only.
++final class ChatListSearchLensMessages {
++    private let engine: TelegramEngine
++    private let scope: SearchMessagesInPeersScope
++    private let query: String
++    private let updated: (SearchMessagesInPeersState) -> Void
++
++    private let disposable = MetaDisposable()
++    private var state: SearchMessagesInPeersState?
++    private var isLoading = false
++
++    init(engine: TelegramEngine, scope: SearchMessagesInPeersScope, query: String, updated: @escaping (SearchMessagesInPeersState) -> Void) {
++        self.engine = engine
++        self.scope = scope
++        self.query = query
++        self.updated = updated
++    }
++
++    deinit {
++        self.disposable.dispose()
++    }
++
++    func start() {
++        self.load(.more)
++    }
++
++    func loadMore() {
++        guard let state = self.state, !state.result.completed else {
++            return
++        }
++        self.load(.more)
++    }
++
++    func retry() {
++        guard let state = self.state, !state.failedPeerIds.isEmpty else {
++            return
++        }
++        self.load(.failed)
++    }
++
++    private func load(_ request: SearchMessagesInPeersRequest) {
++        if self.isLoading {
++            return
++        }
++        self.isLoading = true
++        self.disposable.set((self.engine.messages.searchMessagesInPeers(scope: self.scope, query: self.query, state: self.state, request: request)
++        |> deliverOnMainQueue).startStrict(next: { [weak self] state in
++            guard let self else {
++                return
++            }
++            self.state = state
++            if !state.isSearching {
++                self.isLoading = false
++            }
++            self.updated(state)
++        }))
++    }
++}
+diff --git a/submodules/ChatListUI/Sources/ChatListSearchListPaneNode.swift b/submodules/ChatListUI/Sources/ChatListSearchListPaneNode.swift
+index 4fb16d5a..dc2bfde3 100644
+--- a/submodules/ChatListUI/Sources/ChatListSearchListPaneNode.swift
++++ b/submodules/ChatListUI/Sources/ChatListSearchListPaneNode.swift
+@@ -528,9 +528,9 @@ public enum ChatListSearchEntry: Comparable, Identifiable {
+     case adPeer(AdPeer, Int, PresentationTheme, PresentationStrings, PresentationPersonNameOrder, PresentationPersonNameOrder, ChatListSearchSectionExpandType, String?)
+     case localPeer(EnginePeer, EnginePeer?, (Int32, Bool)?, Int, PresentationTheme, PresentationStrings, PresentationPersonNameOrder, PresentationPersonNameOrder, ChatListSearchSectionExpandType, PeerStoryStats?, Bool, Bool, ChatListSearchPeerDetails?)
+     case globalPeer(FoundPeer, (Int32, Bool)?, Int, PresentationTheme, PresentationStrings, PresentationPersonNameOrder, PresentationPersonNameOrder, ChatListSearchSectionExpandType, PeerStoryStats?, Bool, String?)
+-    case message(EngineMessage, EngineRenderedPeer, EnginePeerReadCounters?, EngineMessageHistoryThread.Info?, ChatListPresentationData, Int32, Bool?, Bool, MessageOrderingKey, (id: String, size: Int64, isFirstInList: Bool)?, MessageSection, Bool, PeerStoryStats?, Bool, TelegramSearchPeersScope)
+-    case messagePlaceholder(Int32, ChatListPresentationData, TelegramSearchPeersScope)
+-    case emptyMessagesFooter(ChatListPresentationData, TelegramSearchPeersScope, String?)
++    case message(EngineMessage, EngineRenderedPeer, EnginePeerReadCounters?, EngineMessageHistoryThread.Info?, ChatListPresentationData, Int32, Bool?, Bool, MessageOrderingKey, (id: String, size: Int64, isFirstInList: Bool)?, MessageSection, Bool, PeerStoryStats?, Bool, TelegramSearchPeersScope?)
++    case messagePlaceholder(Int32, ChatListPresentationData, TelegramSearchPeersScope?)
++    case emptyMessagesFooter(ChatListPresentationData, TelegramSearchPeersScope?, String?)
+     case addContact(String, PresentationTheme, PresentationStrings)
+ 
+     public var stableId: ChatListSearchEntryStableId {
+@@ -1215,7 +1215,7 @@ public enum ChatListSearchEntry: Comparable, Identifiable {
+                             if case let .forum(peerId) = location, let peer = peer.peer, peer.id == peerId {
+                                 headerType = .messages(location: peer.compactDisplayTitle)
+                             }
+-                            if communityId == nil, !filter.contains(.onlyLocationResults), case .generic = section {
++                            if let searchScope, communityId == nil, !filter.contains(.onlyLocationResults), case .generic = section {
+                                 let filterTitle: String
+                                 switch searchScope {
+                                 case .everywhere:
+@@ -1309,7 +1309,7 @@ public enum ChatListSearchEntry: Comparable, Identifiable {
+                 }
+             case let .messagePlaceholder(_, presentationData, searchScope):
+                 var actionTitle: String?
+-                if communityId == nil, !filter.contains(.onlyLocationResults) {
++                if let searchScope, communityId == nil, !filter.contains(.onlyLocationResults) {
+                     let filterTitle: String
+                     switch searchScope {
+                     case .everywhere:
+@@ -1337,7 +1337,7 @@ public enum ChatListSearchEntry: Comparable, Identifiable {
+                 return ChatListItem(presentationData: presentationData, context: context, chatListLocation: location, filterData: nil, index: EngineChatList.Item.Index.chatList(ChatListIndex(pinningIndex: nil, messageIndex: MessageIndex(id: MessageId(peerId: PeerId(0), namespace: Namespaces.Message.Cloud, id: 0), timestamp: 0))), content: .loading, editing: false, hasActiveRevealControls: false, selected: false, header: header, enabledContextActions: nil, hiddenOffset: false, interaction: interaction)
+             case let .emptyMessagesFooter(presentationData, searchScope, searchQuery):
+                 var actionTitle: String?
+-                if communityId == nil, !filter.contains(.onlyLocationResults) {
++                if let searchScope, communityId == nil, !filter.contains(.onlyLocationResults) {
+                     let filterTitle: String
+                     switch searchScope {
+                     case .everywhere:
+@@ -1362,7 +1362,7 @@ public enum ChatListSearchEntry: Comparable, Identifiable {
+                     strings: presentationData.strings,
+                     header: header,
+                     searchQuery: searchQuery,
+-                    searchAllMessages: searchScope == .everywhere ? nil : {
++                    searchAllMessages: searchScope == nil || searchScope == .everywhere ? nil : {
+                         switchMessagesFilter(.everywhere)
+                     }
+                 )
+@@ -1524,7 +1524,8 @@ private struct ChatListSearchMessagesResult {
+     let threadInfo: [EngineMessage.Id: MessageHistoryThreadData]
+     let hasMore: Bool
+     let totalCount: Int32
+-    let state: SearchMessagesState
++    /// Where a further page starts; nil for a search in chosen chats, which keeps its own (`ChatListSearchLensMessages`).
++    let state: SearchMessagesState?
+ }
+ 
+ private struct ChatListSearchMessagesContext {
+@@ -1546,8 +1547,11 @@ public struct ChatListSearchOptions {
+     let folder: (Int32, String)?
+     /// A forum's topic icon (`ChatListTopicIconTagsComponent`): only the topics with it, with or without a query.
+     let topicIconFileId: Int64?
++    /// The chats and the author chosen in the row under the search field.
++    let lensScope: ChatListSearchLensScope?
+ 
+-    init(peer: (EnginePeer.Id, Bool, String)?, date: (Int32?, Int32, String)?, folder: (Int32, String)?, topicIconFileId: Int64? = nil) {
++    init(peer: (EnginePeer.Id, Bool, String)?, date: (Int32?, Int32, String)?, folder: (Int32, String)?, topicIconFileId: Int64? = nil, lensScope: ChatListSearchLensScope? = nil) {
++        self.lensScope = lensScope
+         self.peer = peer
+         self.date = date
+         self.folder = folder
+@@ -1555,23 +1559,32 @@ public struct ChatListSearchOptions {
+     }
+ 
+     var isEmpty: Bool {
+-        return self.peer == nil && self.date == nil && self.folder == nil && self.topicIconFileId == nil
++        return self.peer == nil && self.date == nil && self.folder == nil && self.topicIconFileId == nil && self.lensScope == nil
++    }
++
++    /// Nothing to search for without a query: only where to search is chosen.
++    var isEmptyApartFromChats: Bool {
++        return self.peer == nil && self.date == nil && self.topicIconFileId == nil && self.lensScope?.authorId == nil
+     }
+ 
+     func withUpdatedPeer(_ peerIdIsGroupAndName: (EnginePeer.Id, Bool, String)?) -> ChatListSearchOptions {
+-        return ChatListSearchOptions(peer: peerIdIsGroupAndName, date: self.date, folder: self.folder, topicIconFileId: self.topicIconFileId)
++        return ChatListSearchOptions(peer: peerIdIsGroupAndName, date: self.date, folder: self.folder, topicIconFileId: self.topicIconFileId, lensScope: self.lensScope)
+     }
+ 
+     func withUpdatedDate(_ minDateMaxDateAndTitle: (Int32?, Int32, String)?) -> ChatListSearchOptions {
+-        return ChatListSearchOptions(peer: self.peer, date: minDateMaxDateAndTitle, folder: self.folder, topicIconFileId: self.topicIconFileId)
++        return ChatListSearchOptions(peer: self.peer, date: minDateMaxDateAndTitle, folder: self.folder, topicIconFileId: self.topicIconFileId, lensScope: self.lensScope)
+     }
+ 
+     func withUpdatedFolder(_ folder: (Int32, String)?) -> ChatListSearchOptions {
+-        return ChatListSearchOptions(peer: self.peer, date: self.date, folder: folder, topicIconFileId: self.topicIconFileId)
++        return ChatListSearchOptions(peer: self.peer, date: self.date, folder: folder, topicIconFileId: self.topicIconFileId, lensScope: self.lensScope)
+     }
+ 
+     func withUpdatedTopicIconFileId(_ topicIconFileId: Int64?) -> ChatListSearchOptions {
+-        return ChatListSearchOptions(peer: self.peer, date: self.date, folder: self.folder, topicIconFileId: topicIconFileId)
++        return ChatListSearchOptions(peer: self.peer, date: self.date, folder: self.folder, topicIconFileId: topicIconFileId, lensScope: self.lensScope)
++    }
++
++    func withUpdatedLensScope(_ lensScope: ChatListSearchLensScope?) -> ChatListSearchOptions {
++        return ChatListSearchOptions(peer: self.peer, date: self.date, folder: self.folder, topicIconFileId: self.topicIconFileId, lensScope: lensScope)
+     }
+ }
+ 
+@@ -1789,7 +1802,16 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+     private var globalPostSearchUnlockTimer: Foundation.Timer?
+     private var isPremium: Bool = false
+ 
+-    var isCurrent: Bool = false
++    var isCurrent: Bool = false {
++        didSet {
++            self.isCurrentPromise.set(self.isCurrent)
++        }
++    }
++    private let isCurrentPromise = ValuePromise<Bool>(false, ignoreRepeated: true)
++
++    /// The running search in the chats chosen in the row under the search field.
++    private var lensMessages: ChatListSearchLensMessages?
++    private var lensQuery: String?
+ 
+     private let _isSearching = ValuePromise<Bool>(false, ignoreRepeated: true)
+     public var isSearching: Signal<Bool, NoError> {
+@@ -1925,6 +1947,11 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+         self.shimmerNode = ChatListSearchShimmerNode(key: key)
+         self.shimmerNode.isUserInteractionEnabled = false
+         self.shimmerNode.allowsGroupOpacity = true
++        if [.chats, .topics, .channels, .apps].contains(key) {
++            // These tabs open on their recent items, which can be ready before the first (empty) results are: the
++            // placeholders would cover them for a frame. A search that is loading shows them by itself.
++            self.shimmerNode.alpha = 0.0
++        }
+ 
+         self.listNode = ListViewImpl()
+         self.listNode?.verticalScrollIndicatorColor = self.presentationData.theme.list.scrollIndicatorColor
+@@ -2213,14 +2240,20 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+         defaultFoundRemoteMessages.set(defaultFoundRemoteMessagesSignal)
+ 
+         let communityId = self.communityId
++        let isCurrentPane = self.isCurrentPromise.get()
+ 
+         let foundItems: Signal<([ChatListSearchEntry], Bool, String?)?, NoError> = combineLatest(queue: .mainQueue(), searchQuery, self.approvedGlobalPostQueryState.get(), searchOptions, self.searchScopePromise.get(), downloadItems, globalPostSearchStateType, isPremium)
+         |> debounceOnMainThread
+         |> mapToSignal { [weak self] query, approvedGlobalPostQueryState, options, searchScope, downloadItems, _, _ -> Signal<([ChatListSearchEntry], Bool, String?)?, NoError> in
+-            if query == nil && (options == nil || options?.withUpdatedFolder(nil).isEmpty == true) && [.chats, .topics, .channels, .apps].contains(key) {
++            let lensScope = options?.lensScope
++            self?.lensMessages = nil
++
++            if query == nil && (options == nil || options?.isEmptyApartFromChats == true) && [.chats, .topics, .channels, .apps].contains(key) {
+                 let _ = currentRemotePeers.swap(nil)
++                interaction.searchLensStatusUpdated?(key, nil)
+                 return .single(nil)
+             }
++            interaction.searchLensStatusUpdated?(key, lensScope == nil ? nil : ChatListSearchLensStatus(isSearching: true, answeredCount: 0, failedPeerIds: []))
+ 
+             if key == .downloads {
+                 let queryTokens = stringIndexTokens(query ?? "", transliteration: .combined)
+@@ -2477,6 +2510,13 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+                     let updatedLocalPeers = predicate |> mapToSignal { predicate in
+                         return context.engine.contacts.searchLocalPeers(query: query.lowercased(), predicate: predicate)
+                     }
++                    |> map { peers -> [EngineRenderedPeer] in
++                        if let lensScope {
++                            let peerIds = Set(lensScope.peerIds ?? [])
++                            return peers.filter { peerIds.contains($0.peerId) }
++                        }
++                        return peers
++                    }
+                     |> mapToSignal { peers -> Signal<[EngineRenderedPeer], NoError> in
+                         return context.engine.data.subscribe(
+                             EngineDataMap(peers.map { peer in
+@@ -2505,6 +2545,9 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+                             guard let peer = peer.peer.peer else {
+                                 return false
+                             }
++                            if let lensScope, !(lensScope.peerIds?.contains(peer.id) ?? false) {
++                                return false
++                            }
+                             return peer.indexName.matchesByTokens(query)
+                         }
+ 
+@@ -2786,7 +2829,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+             } else if case .savedMessagesChats = location {
+                 foundRemotePeers = .single(([], [], [], false))
+             } else if let query = query, case .chats = key {
+-                if query.hasPrefix("#") || options?.folder != nil {
++                if query.hasPrefix("#") || options?.folder != nil || lensScope != nil {
+                     foundRemotePeers = .single(([], [], [], false))
+                 } else {
+                     foundRemotePeers = (
+@@ -2863,7 +2906,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+             }
+ 
+             let foundPublicMessages: Signal<([FoundRemoteMessages], Bool), NoError>
+-            if key == .chats || key == .publicPosts, !peersFilter.contains(.onlyLocationResults), let query, query.hasPrefix("#") {
++            if key == .chats || key == .publicPosts, !peersFilter.contains(.onlyLocationResults), lensScope == nil, let query, query.hasPrefix("#") {
+                 let searchSignal = context.engine.messages.searchHashtagPosts(hashtag: finalQuery, state: nil, limit: 10)
+ 
+                 let loadMore: Signal<([FoundRemoteMessages], Bool), NoError>
+@@ -2939,6 +2982,45 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+             } else if key == .apps || options?.topicIconFileId != nil {
+                 // A topic icon filters the forum's topics, not its messages.
+                 foundRemoteMessages = .single(([FoundRemoteMessages(messages: [], readCounters: [:], threadsData: [:], totalCount: 0)], false))
++            } else if let lensScope {
++                let noMessages: [FoundRemoteMessages] = [FoundRemoteMessages(messages: [], readCounters: [:], threadsData: [:], totalCount: 0)]
++                if let peerIds = lensScope.peerIds {
++                    // A request per chat: typed words wait for a longer pause than a condition chosen in a menu.
++                    let searchDelay: Double = self?.lensQuery == finalQuery ? 0.2 : 0.5
++                    self?.lensQuery = finalQuery
++                    let scope = SearchMessagesInPeersScope(peerIds: peerIds, fromId: lensScope.authorId, tags: tagMask, minDate: options?.date?.0, maxDate: options?.date?.1)
++                    let lensSearch = Signal<([FoundRemoteMessages], Bool), NoError> { subscriber in
++                        let lensMessages = ChatListSearchLensMessages(engine: context.engine, scope: scope, query: finalQuery, updated: { state in
++                            let result = state.result
++                            let messages = result.messages.map({ EngineMessage($0) })
++                            let readStates = result.readStates.mapValues { EnginePeerReadCounters(state: $0, isMuted: false) }
++                            // For the gallery and the music player, which go through the found messages by themselves.
++                            updateSearchContexts { _ in
++                                return ([0: ChatListSearchMessagesContext(result: ChatListSearchMessagesResult(query: finalQuery, messages: messages, readStates: readStates, threadInfo: result.threadInfo, hasMore: !result.completed, totalCount: result.totalCount, state: nil), loadMoreIndex: nil)], true)
++                            }
++                            subscriber.putNext(([FoundRemoteMessages(messages: messages, readCounters: readStates, threadsData: result.threadInfo, totalCount: result.totalCount)], state.isSearching && messages.isEmpty))
++                            interaction.searchLensStatusUpdated?(key, ChatListSearchLensStatus(isSearching: state.isSearching, answeredCount: state.answeredPeerCount, failedPeerIds: state.failedPeerIds))
++                        })
++                        self?.lensMessages = lensMessages
++                        lensMessages.start()
++                        return ActionDisposable {
++                            let _ = lensMessages
++                        }
++                    }
++                    // Only for the tab on screen.
++                    foundRemoteMessages = .single((noMessages, true))
++                    |> then(
++                        isCurrentPane
++                        |> filter { $0 }
++                        |> take(1)
++                        |> mapToSignal { _ -> Signal<([FoundRemoteMessages], Bool), NoError> in
++                            return lensSearch
++                            |> delay(searchDelay, queue: Queue.mainQueue())
++                        }
++                    )
++                } else {
++                    foundRemoteMessages = .single((noMessages, true))
++                }
+             } else if key == .globalPosts && (cleanFinalQuery.isEmpty || approvedGlobalPostQueryState?.query != finalQuery) {
+                 if cleanFinalQuery.isEmpty {
+                     foundRemoteMessages = defaultFoundRemoteMessages.get()
+@@ -3522,10 +3604,12 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+                     }
+ 
+                     let hadAnySearchMessagesBefore = hadAnySearchMessages.with { $0 }
++                    // The chats are chosen in the row under the search field, not in the header's menu.
++                    let displayedSearchScope: TelegramSearchPeersScope? = lensScope == nil ? searchScope : nil
+                     var existingMessageIds = Set<MessageId>()
+-                    if foundRemoteMessages.1 && (searchScope != .everywhere || hadAnySearchMessagesBefore) {
++                    if foundRemoteMessages.1 && (searchScope != .everywhere || hadAnySearchMessagesBefore || lensScope != nil) {
+                         for i in 0 ..< 6 {
+-                            entries.append(.messagePlaceholder(Int32(i), presentationData, searchScope))
++                            entries.append(.messagePlaceholder(Int32(i), presentationData, displayedSearchScope))
+                             index += 1
+                         }
+                     } else {
+@@ -3560,7 +3644,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+ 
+                                 //TODO:requiresPremiumForMessaging
+                                 hasAnyMessages = true
+-                                entries.append(.message(message, peer, foundRemoteMessageSet.readCounters[message.id.peerId], foundRemoteMessageSet.threadsData[message.id]?.info, presentationData, foundRemoteMessageSet.totalCount, selectionState?.contains(message.id), headerId == firstHeaderId, .index(message.index), nil, .generic, false, nil, false, searchScope))
++                                entries.append(.message(message, peer, foundRemoteMessageSet.readCounters[message.id.peerId], foundRemoteMessageSet.threadsData[message.id]?.info, presentationData, foundRemoteMessageSet.totalCount, selectionState?.contains(message.id), headerId == firstHeaderId, .index(message.index), nil, .generic, false, nil, false, displayedSearchScope))
+                                 index += 1
+                             }
+                         }
+@@ -3568,8 +3652,8 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+                         if hasAnyMessages {
+                             let _ = hadAnySearchMessages.swap(true)
+                         } else {
+-                            switch searchScope {
+-                            case .everywhere:
++                            switch displayedSearchScope {
++                            case nil, .everywhere:
+                                 break
+                             default:
+                                 if let data = context.currentAppConfiguration.with({ $0 }).data, data["ios_killswitch_empty_search_footer"] != nil {
+@@ -3598,7 +3682,11 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+             }
+         }
+ 
+-        let loadMore = {
++        let loadMore = { [weak self] in
++            if let lensMessages = self?.lensMessages {
++                lensMessages.loadMore()
++                return
++            }
+             updateSearchContexts { previousMap in
+                 var updatedMap = previousMap
+                 var isSearching = false
+@@ -4088,7 +4176,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+                         }
+                     }
+ 
+-                    if strongSelf.tagMask != nil || strongSelf.searchOptionsValue?.date != nil || strongSelf.searchOptionsValue?.peer != nil {
++                    if strongSelf.tagMask != nil || strongSelf.searchOptionsValue?.date != nil || strongSelf.searchOptionsValue?.peer != nil || strongSelf.searchOptionsValue?.lensScope?.authorId != nil {
+                         entriesAndFlags = filteredEntries
+                     }
+                 }
+@@ -5788,7 +5876,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+                                 emptyResultsTitle = strongSelf.presentationData.strings.ChatList_Search_NoResults
+                                 emptyResultsText = strongSelf.presentationData.strings.ChatList_Search_NoResultsQueryDescription(query).string
+                             } else {
+-                                if let searchOptions = searchOptions, searchOptions.date == nil && searchOptions.peer == nil {
++                                if let searchOptions = searchOptions, searchOptions.date == nil && searchOptions.peer == nil && searchOptions.lensScope == nil {
+                                     emptyResultsTitle = strongSelf.presentationData.strings.ChatList_Search_NoResultsFilter
+                                     if strongSelf.tagMask == .photoOrVideo {
+                                         emptyResultsText = strongSelf.presentationData.strings.ChatList_Search_NoResultsFitlerMedia
+@@ -5922,6 +6010,10 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+         return nil
+     }
+ 
++    func retryLensSearch() {
++        self.lensMessages?.retry()
++    }
++
+     func openMessagesFilter(sourceNode: ASDisplayNode) {
+         self.interaction.dismissInput()
+         let _ = (self.searchScopePromise.get()
+diff --git a/submodules/ChatListUI/Sources/ChatListSearchPaneContainerNode.swift b/submodules/ChatListUI/Sources/ChatListSearchPaneContainerNode.swift
+index 13cd7d4b..2a944e80 100644
+--- a/submodules/ChatListUI/Sources/ChatListSearchPaneContainerNode.swift
++++ b/submodules/ChatListUI/Sources/ChatListSearchPaneContainerNode.swift
+@@ -25,6 +25,7 @@ protocol ChatListSearchPaneNode: ASDisplayNode {
+     func previewViewAndActionAtLocation(_ location: CGPoint) -> (UIView, CGRect, Any)?
+     func didBecomeFocused()
+     func removeAds()
++    func retryLensSearch()
+     var searchCurrentMessages: [EngineMessage]? { get }
+ }
+ 
+@@ -99,7 +100,8 @@ extension ChatListSearchPaneKey {
+     }
+ }
+ 
+-func defaultAvailableSearchPanes(isForum: Bool, hasDownloads: Bool, hasPublicPosts: Bool) -> [ChatListSearchPaneKey] {
++/// `isLimited`: only some chats are searched, so the tabs that look in all of Telegram, or on this device, are left out.
++func defaultAvailableSearchPanes(isForum: Bool, hasDownloads: Bool, hasPublicPosts: Bool, isLimited: Bool = false) -> [ChatListSearchPaneKey] {
+     var result: [ChatListSearchPaneKey] = []
+     if isForum {
+         result.append(.topics)
+@@ -119,6 +121,9 @@ func defaultAvailableSearchPanes(isForum: Bool, hasDownloads: Bool, hasPublicPos
+     if !hasDownloads {
+         result.removeAll(where: { $0 == .downloads })
+     }
++    if isLimited {
++        result.removeAll(where: { [.publicPosts, .channels, .apps, .globalPosts, .downloads].contains($0) })
++    }
+     
+     return result
+ }
+diff --git a/submodules/TelegramCore/Sources/Account/Account.swift b/submodules/TelegramCore/Sources/Account/Account.swift
+index c3f81b5f..9e91e534 100644
+--- a/submodules/TelegramCore/Sources/Account/Account.swift
++++ b/submodules/TelegramCore/Sources/Account/Account.swift
+@@ -1315,6 +1315,10 @@ public class Account {
+     
+     private let networkStateValue = Promise<AccountNetworkState>(.waitingForNetwork)
+     public var networkState: Signal<AccountNetworkState, NoError> {
++        if OfflineDemo.isEnabled {
++            // The offline demo has no server to connect to; its title does not say "Connecting…" forever.
++            return .single(.online(proxy: nil))
++        }
+         return self.networkStateValue.get()
+     }
+     
+diff --git a/submodules/TelegramCore/Sources/Network/Network.swift b/submodules/TelegramCore/Sources/Network/Network.swift
+index 1072269c..6a2f0d14 100644
+--- a/submodules/TelegramCore/Sources/Network/Network.swift
++++ b/submodules/TelegramCore/Sources/Network/Network.swift
+@@ -657,8 +657,15 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
+                 ]
+             }
+             
+-            for (id, ips) in seedAddressList {
+-                context.setSeedAddressSetForDatacenterWithId(id, seedAddressSet: MTDatacenterAddressSet(addressList: ips.map { MTDatacenterAddress(ip: $0, port: 443, preferForMedia: false, restrictToTcp: false, cdn: false, preferForProxy: false, secret: nil) }))
++            if OfflineDemo.isEnabled {
++                // The offline demo never reaches a server: every datacenter is a closed port on this device.
++                for (id, _) in seedAddressList {
++                    context.setSeedAddressSetForDatacenterWithId(id, seedAddressSet: MTDatacenterAddressSet(addressList: [MTDatacenterAddress(ip: OfflineDemo.unreachableAddress, port: UInt16(OfflineDemo.unreachablePort), preferForMedia: false, restrictToTcp: true, cdn: false, preferForProxy: false, secret: nil)]))
++                }
++            } else {
++                for (id, ips) in seedAddressList {
++                    context.setSeedAddressSetForDatacenterWithId(id, seedAddressSet: MTDatacenterAddressSet(addressList: ips.map { MTDatacenterAddress(ip: $0, port: 443, preferForMedia: false, restrictToTcp: false, cdn: false, preferForProxy: false, secret: nil) }))
++                }
+             }
+             
+             context.keychain = keychain
+@@ -688,7 +695,7 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
+             }
+             #endif
+             
+-            if !supplementary {
++            if !supplementary && !OfflineDemo.isEnabled {
+                 context.setDiscoverBackupAddressListSignal(MTBackupAddressSignals.fetchBackupIps(testingEnvironment, currentContext: context, additionalSource: wrappedAdditionalSource, phoneNumber: phoneNumber, mainDatacenterId: datacenterId))
+                 let externalRequestVerificationStream = arguments.externalRequestVerificationStream
+                 context.setExternalRequestVerification({ nonce in
+@@ -732,6 +739,10 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
+             #endif*/
+             
+             var rustDisabledReason = networkEngineRustDisabledReason(appConfiguration: appConfiguration, engineState: networkEngine.state, appVersion: arguments.appVersion, timestamp: Int32(Date().timeIntervalSince1970))
++            if OfflineDemo.isEnabled {
++                // One engine, whose addresses are the ones set above.
++                rustDisabledReason = "offline demo"
++            }
+             #if os(macOS)
+             if rustDisabledReason == nil {
+                 rustDisabledReason = networkLivenessDisabledReason()
+diff --git a/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemo.swift b/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemo.swift
+new file mode 100644
+index 00000000..2038694f
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemo.swift
+@@ -0,0 +1,271 @@
++import Foundation
++import Postbox
++import SwiftSignalKit
++
++/// An offline demo account, for recording a feature without a Telegram account: the app is launched with
++/// `launchArgument` (simulator and debug use only). Its data lives in a separate folder that is wiped at every
++/// launch, the account is seeded locally with fictional people, groups and folders, and the network is pointed at
++/// a closed local port, so nothing is ever sent to or received from Telegram's servers, and no server can sign the
++/// account out. Incoming messages are scripted: `deliverIncoming` stores a message and hands it to the app as the state
++/// manager hands over a received one.
++public enum OfflineDemo {
++    public static let launchArgument = "--search-lens-demo"
++    /// Keeps the data of the previous launch, to check what survives a restart.
++    public static let keepsData: Bool = CommandLine.arguments.contains("--offline-demo-keep-data")
++    public static let isEnabled: Bool = CommandLine.arguments.contains(OfflineDemo.launchArgument)
++
++    /// Where the demo's network connects: a closed port on this device.
++    static let unreachableAddress = "127.0.0.1"
++    static let unreachablePort: Int32 = 9
++
++    private static let notificationMessagesPipe = ValuePipe<[([Message], PeerGroupId, Bool, MessageHistoryThreadData?)]>()
++
++    /// Scripted messages, in the shape of `AccountStateManager.notificationMessages`.
++    public static var notificationMessages: Signal<[([Message], PeerGroupId, Bool, MessageHistoryThreadData?)], NoError> {
++        return self.notificationMessagesPipe.signal()
++    }
++
++    public struct Person {
++        public let id: Int64
++        public let firstName: String
++        public let lastName: String?
++        public let isOnline: Bool
++
++        public init(id: Int64, firstName: String, lastName: String?, isOnline: Bool = false) {
++            self.id = id
++            self.firstName = firstName
++            self.lastName = lastName
++            self.isOnline = isOnline
++        }
++
++        public var peerId: EnginePeer.Id {
++            return EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(self.id))
++        }
++    }
++
++    public struct Group {
++        public let id: Int64
++        public let title: String
++        public let memberCount: Int
++
++        public init(id: Int64, title: String, memberCount: Int) {
++            self.id = id
++            self.title = title
++            self.memberCount = memberCount
++        }
++
++        public var peerId: EnginePeer.Id {
++            return EnginePeer.Id(namespace: Namespaces.Peer.CloudGroup, id: EnginePeer.Id.Id._internalFromInt64Value(self.id))
++        }
++    }
++
++    /// A file attached to a message. It holds no real contents, only a name and a size to show.
++    public struct File {
++        public let name: String
++        public let size: Int64
++
++        public init(name: String, size: Int64) {
++            self.name = name
++            self.size = size
++        }
++    }
++
++    public struct SeedMessage {
++        public let authorId: EnginePeer.Id
++        public let text: String
++        /// Seconds before the demo's start time.
++        public let secondsAgo: Int32
++        public let isIncoming: Bool
++        public let file: File?
++
++        public init(authorId: EnginePeer.Id, text: String, secondsAgo: Int32, isIncoming: Bool = true, file: File? = nil) {
++            self.file = file
++            self.authorId = authorId
++            self.text = text
++            self.secondsAgo = secondsAgo
++            self.isIncoming = isIncoming
++        }
++    }
++
++    public struct SeedChat {
++        public let peerId: EnginePeer.Id
++        public let messages: [SeedMessage]
++        /// How many of the newest incoming messages are unread.
++        public let unreadCount: Int32
++        /// The chat does not answer a search until the search is retried.
++        public let failsFirstSearch: Bool
++
++        public init(peerId: EnginePeer.Id, messages: [SeedMessage], unreadCount: Int32, failsFirstSearch: Bool = false) {
++            self.failsFirstSearch = failsFirstSearch
++            self.peerId = peerId
++            self.messages = messages
++            self.unreadCount = unreadCount
++        }
++    }
++
++    public struct SeedFolder {
++        public let id: Int32
++        public let title: String
++        public let peerIds: [EnginePeer.Id]
++
++        public init(id: Int32, title: String, peerIds: [EnginePeer.Id]) {
++            self.id = id
++            self.title = title
++            self.peerIds = peerIds
++        }
++    }
++
++    public struct Seed {
++        public let me: Person
++        public let people: [Person]
++        public let contacts: [EnginePeer.Id]
++        public let groups: [Group]
++        public let chats: [SeedChat]
++        public let folders: [SeedFolder]
++        public let startDate: Date
++
++        public init(me: Person, people: [Person], contacts: [EnginePeer.Id], groups: [Group], chats: [SeedChat], folders: [SeedFolder], startDate: Date) {
++            self.me = me
++            self.people = people
++            self.contacts = contacts
++            self.groups = groups
++            self.chats = chats
++            self.folders = folders
++            self.startDate = startDate
++        }
++    }
++
++    // With an access hash, a message sent to them waits for the server (`confirmOutgoing`) rather than failing at once.
++    private static func user(_ person: Person) -> TelegramUser {
++        return TelegramUser(id: person.peerId, accessHash: .personal(1), firstName: person.firstName, lastName: person.lastName, username: nil, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil)
++    }
++
++    private static func group(_ group: Group, creationDate: Int32) -> TelegramGroup {
++        return TelegramGroup(id: group.peerId, title: group.title, photo: [], participantCount: group.memberCount, role: .member, membership: .Member, flags: [], defaultBannedRights: nil, migrationReference: nil, creationDate: creationDate, version: 0)
++    }
++
++    /// Makes the unauthorized account an authorized demo account holding `seed`, then switches the app to it.
++    public static func seedAccount(accountManager: AccountManager<TelegramAccountManagerTypes>, account: UnauthorizedAccount, seed: Seed) -> Signal<Never, NoError> {
++        let startTimestamp = Int32(seed.startDate.timeIntervalSince1970)
++        let _ = self.silentPeerIds.swap(Set(seed.chats.filter({ $0.failsFirstSearch }).map({ $0.peerId })))
++        return account.postbox.transaction { transaction -> Void in
++            if let hole = account.postbox.seedConfiguration.initializeChatListWithHole.topLevel {
++                transaction.replaceChatListHole(groupId: .root, index: hole.index, hole: nil)
++            }
++            if let hole = account.postbox.seedConfiguration.initializeChatListWithHole.groups {
++                transaction.replaceChatListHole(groupId: Namespaces.PeerGroup.archive, index: hole.index, hole: nil)
++            }
++
++            var peers: [Peer] = [self.user(seed.me)]
++            peers.append(contentsOf: seed.people.map { self.user($0) })
++            peers.append(contentsOf: seed.groups.map { self.group($0, creationDate: startTimestamp - 86400 * 200) })
++            transaction.updatePeersInternal(peers, update: { _, updated in updated })
++            transaction.replaceContactPeerIds(Set(seed.contacts))
++            var presences: [PeerId: PeerPresence] = [:]
++            for person in seed.people {
++                presences[person.peerId] = TelegramUserPresence(status: person.isOnline ? .present(until: Int32.max - 1) : .recently(isHidden: false), lastActivity: 0)
++            }
++            transaction.updatePeerPresencesInternal(presences: presences, merge: { _, updated in updated })
++
++            // What a chat waits for before it shows its messages: a user's full info, as if the server had sent it.
++            transaction.updatePeerCachedData(peerIds: Set(seed.people.map { $0.peerId }), update: { _, current in
++                return ((current as? CachedUserData) ?? CachedUserData()).withUpdatedBusinessIntro(nil).withUpdatedPeerStatusSettings(PeerStatusSettings())
++            })
++
++            for chat in seed.chats {
++                transaction.updatePeerChatListInclusion(chat.peerId, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: nil, minTimestamp: nil))
++                var storeMessages: [StoreMessage] = []
++                for (index, message) in chat.messages.enumerated() {
++                    let media: [Media] = message.file.flatMap { file -> [Media] in
++                        return [self.storeFile(file, mediaBox: account.postbox.mediaBox)]
++                    } ?? []
++                    let (tags, globalTags) = tagsForStoreMessage(incoming: message.isIncoming, attributes: [], media: media, textEntities: nil, isPinned: false)
++                    storeMessages.append(StoreMessage(id: MessageId(peerId: chat.peerId, namespace: Namespaces.Message.Cloud, id: Int32(index + 1)), customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil, timestamp: startTimestamp - message.secondsAgo, flags: message.isIncoming ? [.Incoming] : [], tags: tags, globalTags: globalTags, localTags: [], forwardInfo: nil, authorId: message.isIncoming ? message.authorId : seed.me.peerId, text: message.text, attributes: [], media: media))
++                }
++                let _ = transaction.addMessages(storeMessages, location: .InOrder)
++                // The whole history is here: no hole left for a server to fill, or an open chat would wait for it.
++                transaction.removeHole(peerId: chat.peerId, threadId: nil, namespace: Namespaces.Message.Cloud, space: .everywhere, range: 1 ... (Int32.max - 1))
++                let maxId = Int32(chat.messages.count)
++                transaction.resetIncomingReadStates([chat.peerId: [Namespaces.Message.Cloud: .idBased(maxIncomingReadId: max(0, maxId - chat.unreadCount), maxOutgoingReadId: maxId, maxKnownId: maxId, count: chat.unreadCount, markedUnread: false)]])
++            }
++
++            let filters: [ChatListFilter] = seed.folders.map { folder in
++                return .filter(id: folder.id, title: ChatFolderTitle(text: folder.title, entities: [], enableAnimations: false), emoticon: nil, data: ChatListFilterData(isShared: false, hasSharedLinks: false, categories: [], excludeMuted: false, excludeRead: false, excludeArchived: false, includePeers: ChatListFilterIncludePeers(peers: folder.peerIds, pinnedPeers: []), excludePeers: [], color: nil))
++            }
++            // Stored as already in step with the server, so nothing waits to be uploaded.
++            transaction.updatePreferencesEntry(key: PreferencesKeys.chatListFilters, { entry in
++                var state = entry?.get(ChatListFiltersState.self) ?? ChatListFiltersState.default
++                state.filters = filters
++                state.remoteFilters = filters
++                state.normalize()
++                return PreferencesEntry(state)
++            })
++
++            transaction.setState(AuthorizedAccountState(isTestingEnvironment: account.testingEnvironment, masterDatacenterId: account.masterDatacenterId, peerId: seed.me.peerId, state: nil, invalidatedChannels: []))
++        }
++        |> mapToSignal { _ -> Signal<Void, NoError> in
++            return accountManager.transaction { transaction -> Void in
++                switchToAuthorizedAccount(transaction: transaction, account: account, isSupportUser: false)
++            }
++        }
++        |> ignoreValues
++    }
++
++    /// Stores a message from `authorId` in `chatId` as received now, and hands it to the app as a received message, with
++    /// the chat's own notification decision (`messagesForNotification`).
++    public static func deliverIncoming(account: Account, chatId: EnginePeer.Id, authorId: EnginePeer.Id, text: String, date: Date) -> Signal<Never, NoError> {
++        let pipe = self.notificationMessagesPipe
++        return account.postbox.transaction { transaction -> ([Message], PeerGroupId, Bool, MessageHistoryThreadData?)? in
++            let nextId = (transaction.getTopPeerMessageId(peerId: chatId, namespace: Namespaces.Message.Cloud)?.id ?? 0) + 1
++            let id = MessageId(peerId: chatId, namespace: Namespaces.Message.Cloud, id: nextId)
++            let _ = transaction.addMessages([StoreMessage(id: id, customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil, timestamp: Int32(date.timeIntervalSince1970), flags: [.Incoming], tags: [], globalTags: [], localTags: [], forwardInfo: nil, authorId: authorId, text: text, attributes: [], media: [])], location: .UpperHistoryBlock)
++            let result = messagesForNotification(transaction: transaction, id: id, alwaysReturnMessage: false)
++            if result.messages.isEmpty {
++                return nil
++            }
++            return (result.messages, .root, result.notify, result.threadData)
++        }
++        |> deliverOnMainQueue
++        |> mapToSignal { item -> Signal<Never, NoError> in
++            if let item {
++                pipe.putNext([item])
++            }
++            return .complete()
++        }
++    }
++
++    /// Stands in for the server's answer to the messages sent in `chatId`: gives each one waiting to be sent its cloud id,
++    /// as a sent message has (one check mark).
++    public static func confirmOutgoing(account: Account, chatId: EnginePeer.Id) -> Signal<Never, NoError> {
++        return account.postbox.transaction { transaction -> Void in
++            var pending: [Message] = []
++            transaction.withAllMessages(peerId: chatId, namespace: Namespaces.Message.Local, { message in
++                if message.flags.contains(.Unsent) {
++                    pending.append(message)
++                }
++                return true
++            })
++            for message in pending.sorted(by: { $0.index < $1.index }) {
++                let nextId = (transaction.getTopPeerMessageId(peerId: chatId, namespace: Namespaces.Message.Cloud)?.id ?? 0) + 1
++                transaction.updateMessage(message.id, update: { currentMessage in
++                    var flags = StoreMessageFlags(currentMessage.flags)
++                    flags.remove(.Unsent)
++                    flags.remove(.Sending)
++                    flags.remove(.Failed)
++                    return .update(StoreMessage(id: MessageId(peerId: chatId, namespace: Namespaces.Message.Cloud, id: nextId), customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: flags, tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: nil, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: currentMessage.attributes, media: currentMessage.media))
++                })
++            }
++        }
++        |> ignoreValues
++    }
++
++    /// Marks everything sent in `chatId` as read by the other side (two check marks).
++    public static func markOutgoingRead(account: Account, chatId: EnginePeer.Id) -> Signal<Never, NoError> {
++        return account.postbox.transaction { transaction -> Void in
++            if let topId = transaction.getTopPeerMessageId(peerId: chatId, namespace: Namespaces.Message.Cloud) {
++                transaction.applyOutgoingReadMaxId(topId)
++            }
++        }
++        |> ignoreValues
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemoSearch.swift b/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemoSearch.swift
+new file mode 100644
+index 00000000..5eab0450
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemoSearch.swift
+@@ -0,0 +1,107 @@
++import Foundation
++import Postbox
++import SwiftSignalKit
++
++/// The offline demo's stand-in for the server's message search: the words are looked for in the demo's own messages and
++/// file names. A chat seeded with `failsFirstSearch` gives no answer until the search is retried.
++extension OfflineDemo {
++    /// Fewer messages in an answer than asked for, to see how the pages of several chats come together:
++    /// `--offline-demo-search-page 1`.
++    static let searchPageSize: Int? = {
++        guard let index = CommandLine.arguments.firstIndex(of: "--offline-demo-search-page"), index + 1 < CommandLine.arguments.count else {
++            return nil
++        }
++        return Int(CommandLine.arguments[index + 1]).flatMap { $0 > 0 ? $0 : nil }
++    }()
++
++    static let silentPeerIds = Atomic<Set<PeerId>>(value: Set())
++
++    /// "Retry" was tapped: every chat answers from now on.
++    static func searchRetried() {
++        let _ = self.silentPeerIds.swap(Set())
++    }
++
++    static func storeFile(_ file: File, mediaBox: MediaBox) -> TelegramMediaFile {
++        let id = Int64.random(in: 1 ... Int64.max)
++        let resource = LocalFileMediaResource(fileId: id, size: file.size, isSecretRelated: false)
++        // Kept on the device as if downloaded, so the row offers no download.
++        mediaBox.storeResourceData(resource.id, data: Data(count: Int(file.size)))
++        let mimeType = file.name.hasSuffix(".pdf") ? "application/pdf" : "application/octet-stream"
++        return TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: id), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: mimeType, size: file.size, attributes: [.FileName(fileName: file.name)], alternativeRepresentations: [])
++    }
++
++    private static func matches(_ message: Message, words: [String]) -> Bool {
++        var text = message.text
++        for media in message.media {
++            if let file = media as? TelegramMediaFile, let fileName = file.fileName {
++                text += " " + fileName
++            }
++        }
++        // The server matches the beginnings of words.
++        let textWords = text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted)
++        return words.allSatisfy { word in
++            return textWords.contains(where: { $0.hasPrefix(word) })
++        }
++    }
++
++    /// The messages the server would answer with, newest first, or nil if it does not answer.
++    static func searchMessages(postbox: Postbox, location: SearchMessagesLocation, query: String) -> Signal<[Message]?, NoError> {
++        let peerId: PeerId?
++        var fromId: PeerId?
++        let tags: MessageTags?
++        let minDate: Int32?
++        let maxDate: Int32?
++        switch location {
++        case let .peer(peerIdValue, fromIdValue, tagsValue, _, _, minDateValue, maxDateValue):
++            peerId = peerIdValue
++            fromId = fromIdValue
++            tags = tagsValue
++            minDate = minDateValue
++            maxDate = maxDateValue
++        case let .general(scope, _, tagsValue, minDateValue, maxDateValue, _, _):
++            if case .globalPosts = scope {
++                return .single([])
++            }
++            peerId = nil
++            tags = tagsValue
++            minDate = minDateValue
++            maxDate = maxDateValue
++        case .sentMedia:
++            return .single([])
++        }
++
++        if let peerId, self.silentPeerIds.with({ $0.contains(peerId) }) {
++            return .single(nil)
++            |> delay(0.7, queue: Queue.concurrentDefaultQueue())
++        }
++
++        let words = query.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter({ !$0.isEmpty })
++        let messages: Signal<[Message]?, NoError> = postbox.transaction { transaction -> [Message]? in
++            let peerIds = peerId.flatMap({ [$0] }) ?? transaction.getChatListPeers(groupId: .root, filterPredicate: nil, additionalFilter: nil).map(\.id)
++            var result: [Message] = []
++            for peerId in peerIds {
++                transaction.withAllMessages(peerId: peerId, namespace: Namespaces.Message.Cloud, { message in
++                    if let fromId, message.author?.id != fromId {
++                        return true
++                    }
++                    if let tags, message.tags.intersection(tags).isEmpty {
++                        return true
++                    }
++                    if let minDate, minDate != 0, message.timestamp < minDate {
++                        return true
++                    }
++                    if let maxDate, maxDate != 0, message.timestamp > maxDate {
++                        return true
++                    }
++                    if self.matches(message, words: words) {
++                        result.append(message)
++                    }
++                    return true
++                })
++            }
++            return result.sorted(by: { $0.index > $1.index })
++        }
++        return messages
++        |> delay(0.15, queue: Queue.concurrentDefaultQueue())
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift
+index d16a1001..2ad3875f 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessages.swift
+@@ -305,7 +305,22 @@ func _internal_getSearchMessageCount(account: Account, location: SearchMessagesL
+     }
+ }
+ 
+-func _internal_searchMessages(account: Account, location: SearchMessagesLocation, query: String, state: SearchMessagesState?, centerId: MessageId?, limit: Int32 = 100) -> Signal<(SearchMessagesResult, SearchMessagesState), NoError> {
++/// `didFail`, if given, is set to true when the server did not answer: the result then holds only what was there before.
++func _internal_searchMessages(account: Account, location: SearchMessagesLocation, query: String, state: SearchMessagesState?, centerId: MessageId?, limit: Int32 = 100, didFail: Atomic<Bool>? = nil) -> Signal<(SearchMessagesResult, SearchMessagesState), NoError> {
++    if OfflineDemo.isEnabled {
++        return OfflineDemo.searchMessages(postbox: account.postbox, location: location, query: query)
++        |> map { messages -> (SearchMessagesResult, SearchMessagesState) in
++            if messages == nil {
++                let _ = didFail?.swap(true)
++            }
++            // The next page after what was loaded before.
++            let loadedCount = (state?.main.messages.count ?? 0) + (OfflineDemo.searchPageSize ?? Int(limit))
++            let peerState = SearchMessagesPeerState(messages: Array((messages ?? []).prefix(loadedCount)), readStates: [:], threadInfo: [:], totalCount: Int32(messages?.count ?? 0), completed: loadedCount >= (messages?.count ?? 0), nextRate: nil)
++            let state = SearchMessagesState(main: peerState, additional: nil)
++            return (mergedResult(state), state)
++        }
++    }
++
+     if case let .peer(peerId, fromId, tags, reactions, threadId, minDate, maxDate) = location, fromId == nil, tags == nil, peerId == account.peerId, let reactions, let reaction = reactions.first, (minDate == nil || minDate == 0), (maxDate == nil || maxDate == 0) {
+         return account.postbox.transaction { transaction -> (SearchMessagesResult, SearchMessagesState) in
+             let messages = transaction.getMessagesWithCustomTag(peerId: peerId, namespace: Namespaces.Message.Cloud, threadId: threadId, customTag: ReactionsMessageAttribute.messageTag(reaction: reaction), from: MessageIndex.upperBound(peerId: peerId, namespace: Namespaces.Message.Cloud), includeFrom: false, to: MessageIndex.lowerBound(peerId: peerId, namespace: Namespaces.Message.Cloud), limit: 500)
+@@ -381,10 +396,12 @@ func _internal_searchMessages(account: Account, location: SearchMessagesLocation
+             }
+             |> mapToSignal { values -> Signal<(Api.messages.Messages?, Api.messages.Messages?), NoError> in
+                 guard let values = values else {
++                    let _ = didFail?.swap(true)
+                     return .single((nil, nil))
+                 }
+                 let peer = values.peer
+                 guard let inputPeer = apiInputPeer(peer) else {
++                    let _ = didFail?.swap(true)
+                     return .single((nil, nil))
+                 }
+                 var fromInputPeer: Api.InputPeer? = nil
+@@ -434,6 +451,7 @@ func _internal_searchMessages(account: Account, location: SearchMessagesLocation
+                     peerMessages = signal
+                     |> map(Optional.init)
+                     |> `catch` { _ -> Signal<Api.messages.Messages?, NoError> in
++                        let _ = didFail?.swap(true)
+                         return .single(nil)
+                     }
+                 }
+@@ -460,6 +478,7 @@ func _internal_searchMessages(account: Account, location: SearchMessagesLocation
+                         additionalPeerMessages = account.network.request(Api.functions.messages.search(flags: flags, peer: inputPeer, q: query, fromId: fromInputPeer, savedPeerId: inputSavedPeer, savedReaction: savedReactions, topMsgId: topMsgId, filter: filter, minDate: minDate ?? 0, maxDate: maxDate ?? (Int32.max - 1), offsetId: lowerBound?.id.id ?? 0, addOffset: 0, limit: limit, maxId: Int32.max - 1, minId: 0, hash: 0))
+                         |> map(Optional.init)
+                         |> `catch` { _ -> Signal<Api.messages.Messages?, NoError> in
++                            let _ = didFail?.swap(true)
+                             return .single(nil)
+                         }
+                     } else {
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessagesInPeers.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessagesInPeers.swift
+new file mode 100644
+index 00000000..fb8681b0
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessagesInPeers.swift
+@@ -0,0 +1,329 @@
++import Foundation
++import Postbox
++import SwiftSignalKit
++
++/// A message search in a set of chats: a chat folder, or some of its chats. The server searches either one chat or all of
++/// them (`messages.searchGlobal`'s `folder_id` is the main list or the archive, not a user's folder, and it takes no
++/// author), so each chat is asked by itself and the answers make one list.
++public struct SearchMessagesInPeersScope: Equatable {
++    public let peerIds: [PeerId]
++    public let fromId: PeerId?
++    public let tags: MessageTags?
++    public let minDate: Int32?
++    public let maxDate: Int32?
++
++    public init(peerIds: [PeerId], fromId: PeerId?, tags: MessageTags?, minDate: Int32?, maxDate: Int32?) {
++        self.peerIds = peerIds
++        self.fromId = fromId
++        self.tags = tags
++        self.minDate = minDate
++        self.maxDate = maxDate
++    }
++
++    /// Whether the chat has to be asked at all.
++    fileprivate func canHoldMessages(peerId: PeerId, accountPeerId: PeerId) -> Bool {
++        return searchInPeersCanHoldMessages(from: self.fromId, privateChatWith: peerId.namespace == Namespaces.Peer.CloudUser ? peerId : nil, accountId: accountPeerId)
++    }
++
++    /// The conditions, checked on this device too: a private chat's search and a secret chat's take no author.
++    fileprivate func matches(_ message: Message) -> Bool {
++        if let fromId = self.fromId, message.author?.id != fromId {
++            return false
++        }
++        if let minDate = self.minDate, message.timestamp < minDate {
++            return false
++        }
++        if let maxDate = self.maxDate, message.timestamp > maxDate {
++            return false
++        }
++        return true
++    }
++}
++
++/// The answers so far, chat by chat.
++public struct SearchMessagesInPeersState {
++    fileprivate enum Status {
++        case pending
++        case answered
++        case failed
++    }
++
++    fileprivate struct Entry {
++        var status: Status = .pending
++        var messages: [Message] = []
++        var readStates: [PeerId: CombinedPeerReadState] = [:]
++        var threadInfo: [MessageId: MessageHistoryThreadData] = [:]
++        var loadedCount: Int = 0
++        var loadedDownTo: MessageIndex?
++        var isCompleted: Bool = false
++        var hasAnswered: Bool = false
++        var requestState: SearchMessagesState?
++    }
++
++    public let scope: SearchMessagesInPeersScope
++    fileprivate var entries: [PeerId: Entry] = [:]
++
++    fileprivate init(scope: SearchMessagesInPeersScope, accountPeerId: PeerId) {
++        self.scope = scope
++        for peerId in scope.peerIds {
++            var entry = Entry()
++            if !scope.canHoldMessages(peerId: peerId, accountPeerId: accountPeerId) {
++                // Nothing to look for there, which is an answer too.
++                entry.status = .answered
++                entry.hasAnswered = true
++                entry.isCompleted = true
++            }
++            self.entries[peerId] = entry
++        }
++    }
++
++    /// Some chats have not answered yet.
++    public var isSearching: Bool {
++        return self.entries.values.contains(where: { $0.status == .pending })
++    }
++
++    /// The chats that answered, those now asked for more included.
++    public var answeredPeerCount: Int {
++        return self.entries.values.filter({ $0.hasAnswered && $0.status != .failed }).count
++    }
++
++    /// The chats that did not answer: what is shown is incomplete.
++    public var failedPeerIds: [PeerId] {
++        return self.scope.peerIds.filter { self.entries[$0]?.status == .failed }
++    }
++
++    private var parts: [SearchInPeersPart<MessageIndex>] {
++        return self.scope.peerIds.map { peerId in
++            let entry = self.entries[peerId] ?? Entry()
++            return SearchInPeersPart(loadedDownTo: entry.loadedDownTo, hasMore: entry.status != .failed && !entry.isCompleted)
++        }
++    }
++
++    /// The chats to ask next for the list to reach `targetCount` messages.
++    fileprivate func nextPeerIds(targetCount: Int, limit: Int) -> [PeerId] {
++        return searchInPeersNextToAsk(self.parts, shownCount: self.shownMessages.count, targetCount: targetCount, limit: limit).map { self.scope.peerIds[$0] }
++    }
++
++    fileprivate var shownMessages: [Message] {
++        var messages = self.scope.peerIds.flatMap { self.entries[$0]?.messages ?? [] }
++        if let shownDownTo = searchInPeersShownDownTo(self.parts) {
++            messages = messages.filter { $0.index >= shownDownTo }
++        }
++        return messages
++    }
++
++    /// The found messages, newest first. `completed` is false while a chat that answered has more; one that failed is
++    /// asked again only by a retry.
++    public var result: SearchMessagesResult {
++        var readStates: [PeerId: CombinedPeerReadState] = [:]
++        var threadInfo: [MessageId: MessageHistoryThreadData] = [:]
++        for peerId in self.scope.peerIds {
++            guard let entry = self.entries[peerId] else {
++                continue
++            }
++            readStates.merge(entry.readStates, uniquingKeysWith: { _, new in new })
++            threadInfo.merge(entry.threadInfo, uniquingKeysWith: { _, new in new })
++        }
++        let messages = self.shownMessages.sorted(by: { $0.index > $1.index })
++        return SearchMessagesResult(messages: messages, readStates: readStates, threadInfo: threadInfo, totalCount: Int32(messages.count), completed: !self.parts.contains(where: { $0.hasMore }))
++    }
++}
++
++/// What a request asks for: the chats' next pages, or only the chats that failed, again.
++public enum SearchMessagesInPeersRequest {
++    case more
++    case failed
++}
++
++private let searchMessagesInPeersTimeout: Double = 10.0
++private let searchMessagesInPeersConcurrentRequests: Int = 4
++/// How many more messages a request brings, if the chats have them: more than fill a screen, so that the list can be
++/// scrolled to its end, which asks for the next ones.
++private let searchMessagesInPeersMinAddedCount: Int = 20
++
++/// Asks the chats in turn, a few at a time, then again those that hold back found messages, until the list has grown
++/// enough or is complete. Emits after each answer; only the last state has `isSearching == false`.
++private final class SearchMessagesInPeersLoader {
++    private let queue: Queue
++    private let account: Account
++    private let query: String
++    private let limit: Int32
++    private let targetCount: Int
++    private let update: (SearchMessagesInPeersState) -> Void
++    private let completed: () -> Void
++
++    private var state: SearchMessagesInPeersState
++    private var waiting: [PeerId]
++    private var active: [PeerId: Disposable] = [:]
++
++    init(queue: Queue, account: Account, query: String, limit: Int32, state: SearchMessagesInPeersState, peerIds: [PeerId], update: @escaping (SearchMessagesInPeersState) -> Void, completed: @escaping () -> Void) {
++        self.queue = queue
++        self.account = account
++        self.query = query
++        self.limit = limit
++        self.targetCount = state.shownMessages.count + searchMessagesInPeersMinAddedCount
++        self.state = state
++        self.waiting = peerIds
++        self.update = update
++        self.completed = completed
++    }
++
++    deinit {
++        for (_, disposable) in self.active {
++            disposable.dispose()
++        }
++    }
++
++    func next() {
++        if self.waiting.isEmpty && self.active.isEmpty {
++            self.completed()
++            return
++        }
++        while self.active.count < searchMessagesInPeersConcurrentRequests, !self.waiting.isEmpty {
++            let peerId = self.waiting.removeFirst()
++            let disposable = MetaDisposable()
++            self.active[peerId] = disposable
++            disposable.set((searchMessagesInPeer(account: self.account, scope: self.state.scope, peerId: peerId, query: self.query, state: self.state.entries[peerId]?.requestState, limit: self.limit)
++            |> timeout(searchMessagesInPeersTimeout, queue: self.queue, alternate: .single(nil))
++            |> take(1)
++            |> deliverOn(self.queue)).startStrict(next: { [weak self] answer in
++                self?.received(answer, peerId: peerId)
++            }))
++        }
++    }
++
++    private func received(_ answer: (SearchMessagesResult, SearchMessagesState)?, peerId: PeerId) {
++        self.active.removeValue(forKey: peerId)?.dispose()
++
++        var entry = self.state.entries[peerId] ?? SearchMessagesInPeersState.Entry()
++        if let (result, requestState) = answer {
++            // A page that brings nothing new ends the chat too, or it would be asked forever.
++            entry.isCompleted = result.completed || (entry.hasAnswered && result.messages.count <= entry.loadedCount)
++            entry.loadedCount = result.messages.count
++            entry.status = .answered
++            entry.hasAnswered = true
++            entry.messages = result.messages.filter(self.state.scope.matches)
++            entry.readStates = result.readStates
++            entry.threadInfo = result.threadInfo
++            entry.loadedDownTo = result.messages.map(\.index).min()
++            entry.requestState = requestState
++        } else {
++            entry.status = .failed
++        }
++        self.state.entries[peerId] = entry
++
++        if self.waiting.isEmpty && self.active.isEmpty {
++            // Before the update: in between, the search would look finished.
++            self.waiting = self.state.nextPeerIds(targetCount: self.targetCount, limit: searchMessagesInPeersConcurrentRequests)
++            for peerId in self.waiting {
++                self.state.entries[peerId]?.status = .pending
++            }
++        }
++        self.update(self.state)
++        self.next()
++    }
++}
++
++/// One chat's next page, or nil if the chat did not answer.
++private func searchMessagesInPeer(account: Account, scope: SearchMessagesInPeersScope, peerId: PeerId, query: String, state: SearchMessagesState?, limit: Int32) -> Signal<(SearchMessagesResult, SearchMessagesState)?, NoError> {
++    let didFail = Atomic<Bool>(value: false)
++    // A private chat has two authors, told apart on this device.
++    let fromId = peerId.namespace == Namespaces.Peer.CloudUser ? nil : scope.fromId
++    return _internal_searchMessages(account: account, location: .peer(peerId: peerId, fromId: fromId, tags: scope.tags, reactions: nil, threadId: nil, minDate: scope.minDate, maxDate: scope.maxDate), query: query, state: state, centerId: nil, limit: limit, didFail: didFail)
++    |> map { result, state -> (SearchMessagesResult, SearchMessagesState)? in
++        return didFail.with({ $0 }) ? nil : (result, state)
++    }
++}
++
++func _internal_searchMessagesInPeers(account: Account, scope: SearchMessagesInPeersScope, query: String, state: SearchMessagesInPeersState?, request: SearchMessagesInPeersRequest, limit: Int32) -> Signal<SearchMessagesInPeersState, NoError> {
++    return Signal { subscriber in
++        if OfflineDemo.isEnabled, case .failed = request {
++            OfflineDemo.searchRetried()
++        }
++
++        var initialState = state ?? SearchMessagesInPeersState(scope: scope, accountPeerId: account.peerId)
++        let peerIds: [PeerId]
++        switch request {
++        case .more where state != nil:
++            peerIds = initialState.nextPeerIds(targetCount: Int.max, limit: searchMessagesInPeersConcurrentRequests)
++        case .more:
++            peerIds = scope.peerIds.filter { initialState.entries[$0]?.isCompleted == false }
++        case .failed:
++            peerIds = initialState.failedPeerIds
++        }
++        for peerId in peerIds {
++            initialState.entries[peerId]?.status = .pending
++        }
++        if peerIds.isEmpty {
++            subscriber.putNext(initialState)
++            subscriber.putCompletion()
++            return EmptyDisposable
++        }
++
++        let queue = Queue()
++        let loader = QueueLocalObject(queue: queue, generate: {
++            return SearchMessagesInPeersLoader(queue: queue, account: account, query: query, limit: limit, state: initialState, peerIds: peerIds, update: { state in
++                subscriber.putNext(state)
++            }, completed: {
++                subscriber.putCompletion()
++            })
++        })
++        loader.with { loader in
++            loader.next()
++        }
++        return ActionDisposable {
++            // Releases the loader, and with it the requests still running.
++            loader.with { _ in }
++        }
++    }
++}
++
++/// The chats a search over a folder covers, and who writes in them.
++public struct EngineSearchScopeChats: Equatable {
++    /// Most recent first, at most the requested number.
++    public let peers: [EnginePeer]
++    /// How many chats the folder has in all.
++    public let totalCount: Int
++    /// The people who wrote the chats' last messages stored on this device, most messages first.
++    public let authors: [EnginePeer]
++}
++
++func _internal_searchScopeChats(postbox: Postbox, accountPeerId: PeerId, predicate: ChatListFilterPredicate?, limit: Int) -> Signal<EngineSearchScopeChats, NoError> {
++    return postbox.transaction { transaction -> EngineSearchScopeChats in
++        var peers = transaction.getChatListPeers(groupId: .root, filterPredicate: predicate, additionalFilter: nil)
++        if let predicate {
++            for groupId in predicate.includeAdditionalPeerGroupIds {
++                peers.append(contentsOf: transaction.getChatListPeers(groupId: groupId, filterPredicate: predicate, additionalFilter: nil))
++            }
++        }
++        let shownPeers = Array(peers.prefix(limit))
++
++        var messageCounts: [PeerId: Int] = [:]
++        var authors: [PeerId: Peer] = [:]
++        for peer in shownPeers {
++            if let user = peer as? TelegramUser, user.botInfo == nil, user.id != accountPeerId {
++                authors[user.id] = user
++                messageCounts[user.id, default: 0] += 1
++            }
++            if let channel = peer as? TelegramChannel, case .broadcast = channel.info {
++                continue
++            }
++            transaction.scanTopMessages(peerId: peer.id, namespace: Namespaces.Message.Cloud, limit: 30, { message in
++                if let author = message.author as? TelegramUser, author.botInfo == nil, author.id != accountPeerId {
++                    authors[author.id] = author
++                    messageCounts[author.id, default: 0] += 1
++                }
++                return true
++            })
++        }
++        let sortedAuthors = authors.values.sorted(by: { lhs, rhs in
++            let lhsCount = messageCounts[lhs.id] ?? 0
++            let rhsCount = messageCounts[rhs.id] ?? 0
++            if lhsCount != rhsCount {
++                return lhsCount > rhsCount
++            }
++            return lhs.id < rhs.id
++        })
++        return EngineSearchScopeChats(peers: shownPeers.map(EnginePeer.init), totalCount: peers.count, authors: sortedAuthors.prefix(12).map(EnginePeer.init))
++    }
++}
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessagesInPeersMerge.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessagesInPeersMerge.swift
+new file mode 100644
+index 00000000..7cf57448
+--- /dev/null
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessagesInPeersMerge.swift
+@@ -0,0 +1,60 @@
++import Foundation
++
++/// One chat's part of a search over several chats: how far down its answers reach.
++struct SearchInPeersPart<Index: Comparable> {
++    /// The oldest message the chat has answered with so far, before any filtering on this device.
++    let loadedDownTo: Index?
++    /// More answers are to come if they are asked for: the chat is not at its end, and did not fail.
++    let hasMore: Bool
++}
++
++/// Whether a chat can hold messages of the author looked for. A private chat has two authors, the account and the person
++/// it is with: asked about anybody else, it would answer with pages of messages that are all dropped on this device, and
++/// hold back the other chats' older ones meanwhile. `privateChatWith` is nil for groups and channels.
++func searchInPeersCanHoldMessages<Id: Equatable>(from authorId: Id?, privateChatWith personId: Id?, accountId: Id) -> Bool {
++    guard let authorId, let personId else {
++        return true
++    }
++    return authorId == personId || authorId == accountId
++}
++
++/// The unfinished chats to ask for a next page so that the list can grow, as positions in `parts`: those that hold back
++/// the most, at most `limit`. Empty once `shownCount` has reached `targetCount` or no chat has more. A list shorter than
++/// the target, an empty one included, is therefore always a complete one.
++func searchInPeersNextToAsk<Index: Comparable>(_ parts: [SearchInPeersPart<Index>], shownCount: Int, targetCount: Int, limit: Int) -> [Int] {
++    if shownCount >= targetCount {
++        return []
++    }
++    let unfinished = parts.indices.filter { parts[$0].hasMore }
++    let sorted = unfinished.sorted(by: { lhs, rhs in
++        switch (parts[lhs].loadedDownTo, parts[rhs].loadedDownTo) {
++        case let (lhsIndex?, rhsIndex?):
++            return lhsIndex == rhsIndex ? lhs < rhs : lhsIndex > rhsIndex
++        case (nil, .some):
++            return true
++        case (.some, nil):
++            return false
++        case (nil, nil):
++            return lhs < rhs
++        }
++    })
++    return Array(sorted.prefix(limit))
++}
++
++/// Chats answer page by page and each page reaches a different age. A message older than what some unfinished chat has
++/// reached is held back: that chat may still have newer ones, which would then appear above it, in the middle of the
++/// list. Returns the oldest index that can be shown, or nil if everything can.
++func searchInPeersShownDownTo<Index: Comparable>(_ parts: [SearchInPeersPart<Index>]) -> Index? {
++    var result: Index?
++    for part in parts {
++        guard part.hasMore, let loadedDownTo = part.loadedDownTo else {
++            continue
++        }
++        if let current = result {
++            result = max(current, loadedDownTo)
++        } else {
++            result = loadedDownTo
++        }
++    }
++    return result
++}
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
+index 7feca917..489a91de 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
+@@ -289,6 +289,16 @@ public extension TelegramEngine {
+             return _internal_searchMessages(account: self.account, location: location, query: query, state: state, centerId: centerId, limit: limit)
+         }
+         
++        /// Searches a set of chats, each by itself: emits after each chat's answer, until `isSearching` is false.
++        public func searchMessagesInPeers(scope: SearchMessagesInPeersScope, query: String, state: SearchMessagesInPeersState?, request: SearchMessagesInPeersRequest = .more, limit: Int32 = 50) -> Signal<SearchMessagesInPeersState, NoError> {
++            return _internal_searchMessagesInPeers(account: self.account, scope: scope, query: query, state: state, request: request, limit: limit)
++        }
++
++        /// The chats of a folder a search covers, or of the whole chat list without a predicate, and who writes in them.
++        public func searchScopeChats(predicate: ChatListFilterPredicate?, limit: Int = 50) -> Signal<EngineSearchScopeChats, NoError> {
++            return _internal_searchScopeChats(postbox: self.account.postbox, accountPeerId: self.account.peerId, predicate: predicate, limit: limit)
++        }
++
+         public func getSearchMessageCount(location: SearchMessagesLocation, query: String) -> Signal<Int?, NoError> {
+             return _internal_getSearchMessageCount(account: self.account, location: location, query: query)
+         }
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Peers/AdPeers.swift b/submodules/TelegramCore/Sources/TelegramEngine/Peers/AdPeers.swift
+index bf1d38a6..e52cf169 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Peers/AdPeers.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Peers/AdPeers.swift
+@@ -39,6 +39,9 @@ public class AdPeer: Equatable {
+ }
+ 
+ func _internal_searchAdPeers(account: Account, query: String) -> Signal<[AdPeer], NoError> {
++    if OfflineDemo.isEnabled {
++        return .single([])
++    }
+     return account.network.request(Api.functions.contacts.getSponsoredPeers(q: query))
+     |> map(Optional.init)
+     |> `catch` { _ in
+diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Peers/SearchPeers.swift b/submodules/TelegramCore/Sources/TelegramEngine/Peers/SearchPeers.swift
+index 02a953a2..5d433e25 100644
+--- a/submodules/TelegramCore/Sources/TelegramEngine/Peers/SearchPeers.swift
++++ b/submodules/TelegramCore/Sources/TelegramEngine/Peers/SearchPeers.swift
+@@ -28,6 +28,9 @@ public enum TelegramSearchPeersScope: Equatable, Hashable {
+ }
+ 
+ public func _internal_searchPeers(accountPeerId: PeerId, postbox: Postbox, network: Network, query: String, scope: TelegramSearchPeersScope) -> Signal<([FoundPeer], [FoundPeer]), NoError> {
++    if OfflineDemo.isEnabled {
++        return .single(([], []))
++    }
+     var flags: Int32 = 0
+     switch scope {
+     case .channels:
+diff --git a/submodules/TelegramCore/Tests/SearchMessagesInPeersMergeTests.swift b/submodules/TelegramCore/Tests/SearchMessagesInPeersMergeTests.swift
+new file mode 100644
+index 00000000..eb5cee58
+--- /dev/null
++++ b/submodules/TelegramCore/Tests/SearchMessagesInPeersMergeTests.swift
+@@ -0,0 +1,100 @@
++import XCTest
++@testable import TelegramCore
++
++final class SearchMessagesInPeersMergeTests: XCTestCase {
++    private func part(_ loadedDownTo: Int?, hasMore: Bool) -> SearchInPeersPart<Int> {
++        return SearchInPeersPart(loadedDownTo: loadedDownTo, hasMore: hasMore)
++    }
++
++    func testEverythingIsShownOnceAllChatsAreComplete() {
++        XCTAssertNil(searchInPeersShownDownTo([part(10, hasMore: false), part(40, hasMore: false), part(nil, hasMore: false)]))
++        XCTAssertNil(searchInPeersShownDownTo([SearchInPeersPart<Int>]()))
++    }
++
++    func testMessagesOlderThanAnUnfinishedChatAreHeldBack() {
++        XCTAssertEqual(searchInPeersShownDownTo([part(10, hasMore: false), part(40, hasMore: true)]), 40)
++    }
++
++    func testTheNewestBoundaryWins() {
++        XCTAssertEqual(searchInPeersShownDownTo([part(25, hasMore: true), part(40, hasMore: true), part(5, hasMore: true)]), 40)
++    }
++
++    func testAChatWithoutAnswersYetHoldsNothingBack() {
++        XCTAssertEqual(searchInPeersShownDownTo([part(nil, hasMore: true), part(12, hasMore: true)]), 12)
++        XCTAssertNil(searchInPeersShownDownTo([part(nil, hasMore: true), part(12, hasMore: false)]))
++    }
++
++    // MARK: Which chats are asked, and how often
++
++    func testAPrivateChatWithSomebodyElseIsNotAskedAboutAnAuthor() {
++        let me = 1, anna = 2, boris = 3
++        XCTAssertFalse(searchInPeersCanHoldMessages(from: anna, privateChatWith: boris, accountId: me))
++        XCTAssertTrue(searchInPeersCanHoldMessages(from: boris, privateChatWith: boris, accountId: me))
++        XCTAssertTrue(searchInPeersCanHoldMessages(from: me, privateChatWith: boris, accountId: me))
++        // Anybody, or a group.
++        XCTAssertTrue(searchInPeersCanHoldMessages(from: nil, privateChatWith: boris, accountId: me))
++        XCTAssertTrue(searchInPeersCanHoldMessages(from: anna, privateChatWith: nil, accountId: me))
++    }
++
++    func testTheChatThatHoldsBackTheMostIsAskedFirst() {
++        let parts = [part(10, hasMore: true), part(40, hasMore: true), part(50, hasMore: false), part(25, hasMore: true), part(nil, hasMore: true)]
++        XCTAssertEqual(searchInPeersNextToAsk(parts, shownCount: 0, targetCount: 20, limit: 3), [4, 1, 3])
++        XCTAssertEqual(searchInPeersNextToAsk(parts, shownCount: 20, targetCount: 20, limit: 3), [])
++        XCTAssertEqual(searchInPeersNextToAsk([part(50, hasMore: false)], shownCount: 0, targetCount: 20, limit: 3), [])
++    }
++
++    /// A chat as the server answers for it: its messages newest first, a page at a time. `isFound` is what this device
++    /// keeps of them.
++    private struct Chat {
++        var dates: [Int]
++        var isFound: (Int) -> Bool
++    }
++
++    /// The rounds of `SearchMessagesInPeersLoader`: every chat once, then those the list waits for.
++    private func search(_ chats: [Chat], pageSize: Int, targetCount: Int) -> (shown: [Int], isComplete: Bool, requestCount: Int) {
++        var loaded = chats.map { _ in 0 }
++        var requestCount = 0
++        func parts() -> [SearchInPeersPart<Int>] {
++            return chats.indices.map { i in
++                return part(loaded[i] == 0 ? nil : chats[i].dates[loaded[i] - 1], hasMore: loaded[i] < chats[i].dates.count)
++            }
++        }
++        func shown() -> [Int] {
++            let messages = chats.indices.flatMap { i in chats[i].dates.prefix(loaded[i]).filter(chats[i].isFound) }
++            guard let shownDownTo = searchInPeersShownDownTo(parts()) else {
++                return messages.sorted(by: >)
++            }
++            return messages.filter({ $0 >= shownDownTo }).sorted(by: >)
++        }
++        var next = Array(chats.indices)
++        while !next.isEmpty {
++            for i in next {
++                requestCount += 1
++                loaded[i] = min(chats[i].dates.count, loaded[i] + pageSize)
++            }
++            next = searchInPeersNextToAsk(parts(), shownCount: shown().count, targetCount: targetCount, limit: 4)
++        }
++        return (shown(), !parts().contains(where: { $0.hasMore }), requestCount)
++    }
++
++    /// "From Anna" with a busy private chat: her old messages in the group are found, although the private chat's first
++    /// pages hold none of hers and reach back to a later date.
++    func testAnEmptyListLoadsOnUntilTheHeldBackMessagesShow() {
++        let privateChat = Chat(dates: Array((1000 ..< 1120).reversed()), isFound: { _ in false })
++        let group = Chat(dates: [30, 20, 10], isFound: { _ in true })
++        let result = search([privateChat, group], pageSize: 50, targetCount: 20)
++        XCTAssertEqual(result.shown, [30, 20, 10])
++        XCTAssertTrue(result.isComplete)
++        XCTAssertEqual(result.requestCount, 4)
++    }
++
++    func testALongListStopsOnceItHasGrownEnough() {
++        let first = Chat(dates: Array((0 ..< 1000).map { $0 * 2 }.reversed()), isFound: { _ in true })
++        let second = Chat(dates: Array((0 ..< 1000).map { $0 * 2 + 1 }.reversed()), isFound: { _ in true })
++        let result = search([first, second], pageSize: 50, targetCount: 20)
++        XCTAssertFalse(result.isComplete)
++        XCTAssertEqual(result.requestCount, 2)
++        XCTAssertGreaterThanOrEqual(result.shown.count, 20)
++        XCTAssertEqual(result.shown, Array((0 ..< 2000).reversed().prefix(result.shown.count)))
++    }
++}
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index 6444271d..7c5fd765 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -710,14 +710,21 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         let isUITest = CommandLine.arguments.contains("--ui-test")
+ 
+         let rootPath: String
+-        if isUITest {
++        if OfflineDemo.isEnabled {
++            // The offline demo's account lives apart from any real one and starts afresh at every launch.
++            let demoDataPath = appGroupUrl.path + "/telegram-offline-demo-data"
++            if !OfflineDemo.keepsData {
++                let _ = try? FileManager.default.removeItem(atPath: demoDataPath)
++            }
++            rootPath = rootPathForBasePath(demoDataPath)
++        } else if isUITest {
+             let testDataPath = appGroupUrl.path + "/telegram-ui-tests-data"
+             let _ = try? FileManager.default.removeItem(atPath: testDataPath)
+             rootPath = rootPathForBasePath(testDataPath)
+         } else {
+             rootPath = rootPathForBasePath(appGroupUrl.path)
+         }
+-        if !isUITest {
++        if !isUITest && !OfflineDemo.isEnabled {
+             performAppGroupUpgrades(appGroupPath: appGroupUrl.path, rootPath: rootPath)
+         }
+         
+@@ -1473,6 +1480,11 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+             |> deliverOnMainQueue
+             |> map { accountAndSettings -> UnauthorizedApplicationContext? in
+                 return accountAndSettings.flatMap { account, otherAccountPhoneNumbers in
++                    if OfflineDemo.isEnabled {
++                        // No sign-in: the demo account is seeded locally, and the app switches to it.
++                        let _ = OfflineDemo.seedAccount(accountManager: sharedApplicationContext.sharedContext.accountManager, account: account, seed: offlineDemoSeed()).startStandalone()
++                        return nil
++                    }
+                     return UnauthorizedApplicationContext(apiId: buildConfig.apiId, apiHash: buildConfig.apiHash, sharedContext: sharedApplicationContext.sharedContext, account: account, otherAccountPhoneNumbers: otherAccountPhoneNumbers)
+                 }
+             }
+@@ -1516,6 +1528,10 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+                     self.mainWindow.debugAction = nil
+                     self.mainWindow.viewController = context.rootController
+                     
++                    if OfflineDemo.isEnabled {
++                        OfflineDemoController.start(context: context.context)
++                    }
++                    
+                     #if DEBUG
+                     if firstTime {
+                         self.runCommentsCacheResetLaunchArguments(context: context.context)
+diff --git a/submodules/TelegramUI/Sources/ApplicationContext.swift b/submodules/TelegramUI/Sources/ApplicationContext.swift
+index 36e9aaa0..026f8397 100644
+--- a/submodules/TelegramUI/Sources/ApplicationContext.swift
++++ b/submodules/TelegramUI/Sources/ApplicationContext.swift
+@@ -98,6 +98,18 @@ final class UnauthorizedApplicationContext {
+     }
+ }
+ 
++/// Both signals' values, as they come (the offline demo's scripted messages beside received ones).
++private func offlineDemoMerged<T>(_ lhs: Signal<T, NoError>, _ rhs: Signal<T, NoError>) -> Signal<T, NoError> {
++    return Signal { subscriber in
++        let lhsDisposable = lhs.start(next: subscriber.putNext)
++        let rhsDisposable = rhs.start(next: subscriber.putNext)
++        return ActionDisposable {
++            lhsDisposable.dispose()
++            rhsDisposable.dispose()
++        }
++    }
++}
++
+ final class AuthorizedApplicationContext {
+     let sharedApplicationContext: SharedApplicationContext
+     let mainWindow: Window1
+@@ -300,7 +312,9 @@ final class AuthorizedApplicationContext {
+         }))
+ 
+         let engine = context.engine
+-        self.notificationMessagesDisposable.set((context.account.stateManager.notificationMessages
++        // The offline demo's scripted messages arrive as received ones do (`OfflineDemo`).
++        let receivedNotificationMessages = OfflineDemo.isEnabled ? offlineDemoMerged(context.account.stateManager.notificationMessages, OfflineDemo.notificationMessages) : context.account.stateManager.notificationMessages
++        self.notificationMessagesDisposable.set((receivedNotificationMessages
+         |> mapToSignal { messageList in
+             return engine.data.get(EngineDataMap(
+                 messageList.compactMap { item -> TelegramEngine.EngineData.Item.Messages.ChatListIndex? in
+diff --git a/submodules/TelegramUI/Sources/OfflineDemoSeed.swift b/submodules/TelegramUI/Sources/OfflineDemoSeed.swift
+new file mode 100644
+index 00000000..2d886533
+--- /dev/null
++++ b/submodules/TelegramUI/Sources/OfflineDemoSeed.swift
+@@ -0,0 +1,153 @@
++import Foundation
++import UIKit
++import SwiftSignalKit
++import TelegramCore
++import AccountContext
++import TelegramNotices
++import DeviceAccess
++
++// The offline demo's account (`OfflineDemo`): fictional people and chats, and three folders. Every name and message is made up; no avatar is a photo.
++
++private enum OfflineDemoPeople {
++    static let me = OfflineDemo.Person(id: 7_000_001, firstName: "Alex", lastName: "Rivera")
++    static let anna = OfflineDemo.Person(id: 7_000_010, firstName: "Anna", lastName: "Kovač", isOnline: true)
++    static let ilya = OfflineDemo.Person(id: 7_000_011, firstName: "Ilya", lastName: "Marin")
++    static let oleg = OfflineDemo.Person(id: 7_000_012, firstName: "Oleg", lastName: "Brandt")
++    static let sonya = OfflineDemo.Person(id: 7_000_013, firstName: "Sonya", lastName: "Petrescu")
++    static let mark = OfflineDemo.Person(id: 7_000_014, firstName: "Mark", lastName: "Dvorak")
++    static let mom = OfflineDemo.Person(id: 7_000_020, firstName: "Mom", lastName: nil)
++    static let peter = OfflineDemo.Person(id: 7_000_021, firstName: "Peter", lastName: "Holm")
++
++    static let design = OfflineDemo.Group(id: 7_100_001, title: "Lighthouse Design", memberCount: 6)
++    static let dev = OfflineDemo.Group(id: 7_100_002, title: "Lighthouse Dev", memberCount: 9)
++    /// `--offline-demo-long-name`: the chat that does not answer has a name that does not fit the line about it.
++    static let printShop = OfflineDemo.Group(id: 7_100_003, title: CommandLine.arguments.contains("--offline-demo-long-name") ? "Print Shop on the Old Harbour Embankment" : "Print Shop", memberCount: 4)
++    static let bakery = OfflineDemo.Group(id: 7_100_004, title: "Kolos Bakery", memberCount: 3)
++    static let club = OfflineDemo.Group(id: 7_100_005, title: "Orbit Club", memberCount: 5)
++    static let family = OfflineDemo.Group(id: 7_100_010, title: "Family", memberCount: 5)
++    static let house = OfflineDemo.Group(id: 7_100_011, title: "Country House", memberCount: 7)
++}
++
++private struct OfflineDemoLine {
++    let author: OfflineDemo.Person
++    let daysAgo: Double
++    let text: String
++    let file: OfflineDemo.File?
++
++    init(_ author: OfflineDemo.Person, _ daysAgo: Double, _ text: String, file: String? = nil, size: Int64 = 0) {
++        self.author = author
++        self.daysAgo = daysAgo
++        self.text = text
++        self.file = file.flatMap { OfflineDemo.File(name: $0, size: size) }
++    }
++}
++
++/// The word to look for is "mockup": 10 messages in the Project folder's four chats, 16 in all. Print Shop gives no answer
++/// until the search is retried.
++func offlineDemoSeed() -> OfflineDemo.Seed {
++    typealias P = OfflineDemoPeople
++    typealias L = OfflineDemoLine
++
++    func chat(_ peerId: EnginePeer.Id, _ lines: [OfflineDemoLine], failsFirstSearch: Bool = false) -> OfflineDemo.SeedChat {
++        let messages = lines.sorted(by: { $0.daysAgo > $1.daysAgo }).map { line in
++            return OfflineDemo.SeedMessage(authorId: line.author.peerId, text: line.text, secondsAgo: Int32(line.daysAgo * 86400.0), isIncoming: line.author.id != P.me.id, file: line.file)
++        }
++        return OfflineDemo.SeedChat(peerId: peerId, messages: messages, unreadCount: 0, failsFirstSearch: failsFirstSearch)
++    }
++
++    return OfflineDemo.Seed(
++        me: P.me,
++        people: [P.anna, P.ilya, P.oleg, P.sonya, P.mark, P.mom, P.peter],
++        contacts: [P.anna.peerId, P.ilya.peerId, P.oleg.peerId, P.sonya.peerId, P.mark.peerId, P.mom.peerId, P.peter.peerId],
++        groups: [P.design, P.dev, P.printShop, P.bakery, P.club, P.family, P.house],
++        chats: [
++            chat(P.design.peerId, [
++                L(P.anna, 45.02, "Second mockup, before the edits", file: "Homepage_mockup_v2.fig", size: 8_240_000),
++                L(P.ilya, 44.86, "Looks good, two notes about the footer"),
++                L(P.me, 9.05, "Uploading the last round in an hour"),
++                L(P.anna, 9.01, "Final homepage mockup, everyone approved", file: "Homepage_mockup_FINAL.fig", size: 9_610_000),
++                L(P.me, 9.005, "Finally!"),
++                L(P.ilya, 6.97, "Checked the mockup, the button slides off on small screens"),
++                L(P.me, 4.93, "I'll update the onboarding mockup by Friday"),
++                L(P.anna, 0.03, "Colors are locked, moving on to the icons")
++            ]),
++            chat(P.dev.peerId, [
++                L(P.anna, 11.92, "Spacing in the build doesn't match the mockup"),
++                L(P.ilya, 11.9, "Will fix it tonight"),
++                L(P.ilya, 7.95, "Clickable mockup is on the test server"),
++                L(P.me, 7.93, "Works for me on both phones"),
++                L(P.ilya, 0.08, "Build 42 is out")
++            ]),
++            chat(P.anna.peerId, [
++                L(P.me, 16.96, "Sketched a mockup for the empty state"),
++                L(P.anna, 16.95, "Love the lighthouse on it"),
++                L(P.anna, 5.87, "I'll send a rough icon mockup tonight"),
++                L(P.me, 5.86, "No rush"),
++                L(P.anna, 0.05, "Call at three?")
++            ]),
++            chat(P.printShop.peerId, [
++                L(P.me, 10.94, "Poster mockup for print", file: "Poster_mockup_print.pdf", size: 14_300_000),
++                L(P.oleg, 2.98, "Got the mockups, checking the bleed"),
++                L(P.me, 2.97, "Thanks! We need 50 copies"),
++                L(P.oleg, 0.96, "Paper samples arrive on Tuesday")
++            ], failsFirstSearch: true),
++            chat(P.bakery.peerId, [
++                L(P.sonya, 19, "The sign mockup is approved!"),
++                L(P.me, 18.8, "Great, sending it to production"),
++                L(P.sonya, 15, "Menu mockup, ready to print", file: "Menu_mockup_final.pdf", size: 3_120_000),
++                L(P.sonya, 0.3, "Come by for fresh buns")
++            ]),
++            chat(P.club.peerId, [
++                L(P.mark, 22, "Ticket mockup, please fix the date", file: "Ticket_mockup.fig", size: 2_050_000),
++                L(P.me, 21.7, "Fixed, the show is on the 14th"),
++                L(P.mark, 4, "Is this the final poster mockup?"),
++                L(P.mark, 1.6, "Doors open at eight")
++            ]),
++            chat(P.family.peerId, [
++                L(P.mom, 6, "The volcano mockup for school is almost dry"),
++                L(P.me, 5.7, "Can't wait to see it erupt"),
++                L(P.mom, 0.5, "Dinner on Sunday, everybody?")
++            ]),
++            chat(P.house.peerId, [
++                L(P.peter, 40, "Posted a mockup of the new fence"),
++                L(P.peter, 12, "The road is clear of snow"),
++                L(P.me, 2.1, "I'll bring the ladder")
++            ])
++        ],
++        folders: [
++            OfflineDemo.SeedFolder(id: 2, title: "Project", peerIds: [P.design.peerId, P.dev.peerId, P.anna.peerId, P.printShop.peerId]),
++            OfflineDemo.SeedFolder(id: 3, title: "Clients", peerIds: [P.bakery.peerId, P.club.peerId]),
++            OfflineDemo.SeedFolder(id: 4, title: "Personal", peerIds: [P.family.peerId, P.house.peerId])
++        ],
++        startDate: Date()
++    )
++}
++
++/// The demo's running part, once the seeded account is open.
++final class OfflineDemoController {
++    private static var current: OfflineDemoController?
++
++    private let context: AccountContext
++
++    static func start(context: AccountContext) {
++        if self.current != nil {
++            return
++        }
++        self.current = OfflineDemoController(context: context)
++    }
++
++    private init(context: AccountContext) {
++        self.context = context
++
++        // The demo account never asks for contacts or notifications access, so the Contacts and Settings tabs would
++        // show their "!" permission warnings. Mark both as dismissed, as tapping them away in the real app does.
++        let now = Int32(Date().timeIntervalSince1970)
++        ApplicationSpecificNotice.setPermissionWarning(accountManager: context.sharedContext.accountManager, permission: .contacts, value: now)
++        ApplicationSpecificNotice.setPermissionWarning(accountManager: context.sharedContext.accountManager, permission: .notifications, value: now)
++        // The one-time tips of a chat, as already seen.
++        let _ = ApplicationSpecificNotice.incrementChatMediaMediaRecordingTips(accountManager: context.sharedContext.accountManager, count: 10).startStandalone()
++        let _ = ApplicationSpecificNotice.incrementChatMessageOptionsTip(accountManager: context.sharedContext.accountManager, count: 10).startStandalone()
++        let _ = ApplicationSpecificNotice.incrementChatTextSelectionTips(accountManager: context.sharedContext.accountManager, count: 10).startStandalone()
++        let _ = ApplicationSpecificNotice.incrementChatReplyOptionsTip(accountManager: context.sharedContext.accountManager, count: 10).startStandalone()
++    }
++}
+diff --git a/submodules/TelegramUIPreferences/Sources/PostboxKeys.swift b/submodules/TelegramUIPreferences/Sources/PostboxKeys.swift
+index fc967109..abd63f89 100644
+--- a/submodules/TelegramUIPreferences/Sources/PostboxKeys.swift
++++ b/submodules/TelegramUIPreferences/Sources/PostboxKeys.swift
+@@ -18,6 +18,7 @@ private enum ApplicationSpecificPreferencesKeyValues: Int32 {
+     case textProcessingAlwaysUse = 28
+     case messageWidgetBotProfileStorage = 29
+     case messageWidgetBotProfileStorageIndex = 30
++    case searchLensSettings = 33
+ }
+ 
+ public struct ApplicationSpecificPreferencesKeys {
+@@ -35,6 +36,9 @@ public struct ApplicationSpecificPreferencesKeys {
+     /// The bots whose profile page stored a widget area (MessageWidgetStorage), for "Clear cache".
+     public static let messageWidgetBotProfileStorageIndex: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.messageWidgetBotProfileStorageIndex.rawValue)
+ 
++    /// The saved searches of the chat list (SearchLensSettings).
++    public static let searchLensSettings: EngineDataBuffer = applicationSpecificPreferencesKey(ApplicationSpecificPreferencesKeyValues.searchLensSettings.rawValue)
++
+     /// A bot's profile page's widget area (MessageWidgetStorage), per account and bot.
+     public static func messageWidgetBotProfileStorage(botId: EnginePeer.Id) -> EngineDataBuffer {
+         let key = EngineDataBuffer(length: 4 + 8)
+diff --git a/submodules/TelegramUIPreferences/Sources/SearchLensSettings.swift b/submodules/TelegramUIPreferences/Sources/SearchLensSettings.swift
+new file mode 100644
+index 00000000..be6841b7
+--- /dev/null
++++ b/submodules/TelegramUIPreferences/Sources/SearchLensSettings.swift
+@@ -0,0 +1,112 @@
++import Foundation
++import SwiftSignalKit
++import TelegramCore
++
++/// A saved chat list search: the words and every condition of the row under the search field.
++public struct SavedSearchLens: Codable, Equatable {
++    public struct Peer: Codable, Equatable {
++        public let id: EnginePeer.Id
++        public let title: String
++
++        public init(id: EnginePeer.Id, title: String) {
++            self.id = id
++            self.title = title
++        }
++
++        public init(from decoder: Decoder) throws {
++            let container = try decoder.container(keyedBy: StringCodingKey.self)
++            self.id = EnginePeer.Id(try container.decode(Int64.self, forKey: "id"))
++            self.title = try container.decode(String.self, forKey: "title")
++        }
++
++        public func encode(to encoder: Encoder) throws {
++            var container = encoder.container(keyedBy: StringCodingKey.self)
++            try container.encode(self.id.toInt64(), forKey: "id")
++            try container.encode(self.title, forKey: "title")
++        }
++    }
++
++    public let id: Int32
++    public let name: String
++    public let query: String
++    public let folderId: Int32?
++    /// The chosen chats, or nil for all of the folder.
++    public let chats: [Peer]?
++    public let author: Peer?
++    /// "Last N days", counted from the day of the search.
++    public let lastDays: Int32?
++    /// The key of the results tab ("files"), or nil for all types.
++    public let type: String?
++
++    public init(id: Int32, name: String, query: String, folderId: Int32?, chats: [Peer]?, author: Peer?, lastDays: Int32?, type: String?) {
++        self.id = id
++        self.name = name
++        self.query = query
++        self.folderId = folderId
++        self.chats = chats
++        self.author = author
++        self.lastDays = lastDays
++        self.type = type
++    }
++
++    public init(from decoder: Decoder) throws {
++        let container = try decoder.container(keyedBy: StringCodingKey.self)
++        self.id = try container.decode(Int32.self, forKey: "id")
++        self.name = try container.decode(String.self, forKey: "name")
++        self.query = try container.decode(String.self, forKey: "query")
++        self.folderId = try container.decodeIfPresent(Int32.self, forKey: "folderId")
++        self.chats = try container.decodeIfPresent([Peer].self, forKey: "chats")
++        self.author = try container.decodeIfPresent(Peer.self, forKey: "author")
++        self.lastDays = try container.decodeIfPresent(Int32.self, forKey: "lastDays")
++        self.type = try container.decodeIfPresent(String.self, forKey: "type")
++    }
++
++    public func encode(to encoder: Encoder) throws {
++        var container = encoder.container(keyedBy: StringCodingKey.self)
++        try container.encode(self.id, forKey: "id")
++        try container.encode(self.name, forKey: "name")
++        try container.encode(self.query, forKey: "query")
++        try container.encodeIfPresent(self.folderId, forKey: "folderId")
++        try container.encodeIfPresent(self.chats, forKey: "chats")
++        try container.encodeIfPresent(self.author, forKey: "author")
++        try container.encodeIfPresent(self.lastDays, forKey: "lastDays")
++        try container.encodeIfPresent(self.type, forKey: "type")
++    }
++}
++
++/// The account's saved searches, kept on this device.
++public struct SearchLensSettings: Codable, Equatable {
++    public var saved: [SavedSearchLens]
++
++    public static var defaultSettings: SearchLensSettings {
++        return SearchLensSettings(saved: [])
++    }
++
++    public init(saved: [SavedSearchLens]) {
++        self.saved = saved
++    }
++
++    public init(from decoder: Decoder) throws {
++        let container = try decoder.container(keyedBy: StringCodingKey.self)
++        self.saved = try container.decodeIfPresent([SavedSearchLens].self, forKey: "saved") ?? []
++    }
++
++    public func encode(to encoder: Encoder) throws {
++        var container = encoder.container(keyedBy: StringCodingKey.self)
++        try container.encode(self.saved, forKey: "saved")
++    }
++}
++
++public func searchLensSettings(engine: TelegramEngine) -> Signal<SearchLensSettings, NoError> {
++    return engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.ApplicationSpecificPreference(key: ApplicationSpecificPreferencesKeys.searchLensSettings))
++    |> map { entry -> SearchLensSettings in
++        return entry?.get(SearchLensSettings.self) ?? .defaultSettings
++    }
++    |> distinctUntilChanged
++}
++
++public func updateSearchLensSettings(engine: TelegramEngine, _ f: @escaping (SearchLensSettings) -> SearchLensSettings) -> Signal<Never, NoError> {
++    return engine.preferences.update(id: ApplicationSpecificPreferencesKeys.searchLensSettings, { entry in
++        return SharedPreferencesEntry(f(entry?.get(SearchLensSettings.self) ?? .defaultSettings))
++    })
++}
