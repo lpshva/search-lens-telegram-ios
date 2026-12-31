@@ -1,8 +1,8 @@
 diff --git a/Telegram/Telegram-iOS/en.lproj/Localizable.strings b/Telegram/Telegram-iOS/en.lproj/Localizable.strings
-index ca179ac6..0f30658c 100644
+index ca179ac6..abe13fb4 100644
 --- a/Telegram/Telegram-iOS/en.lproj/Localizable.strings
 +++ b/Telegram/Telegram-iOS/en.lproj/Localizable.strings
-@@ -17776,3 +17776,30 @@ Error: %8$@";
+@@ -17776,3 +17776,32 @@ Error: %8$@";
  "Wallet.Staking.ErrorNothingStaked" = "You have no staked Grams.";
  "Wallet.Staking.ErrorUnreachable" = "Couldn't reach the staking pool. Please try again.";
  "Wallet.Staking.ErrorInsufficientFunds" = "You need at least %@ in your wallet for this operation. Most of the fee comes back.";
@@ -26,6 +26,8 @@ index ca179ac6..0f30658c 100644
 +"SearchLens.SaveText" = "The words and all conditions will be kept under this name.";
 +"SearchLens.SavePlaceholder" = "Name";
 +"SearchLens.Saved" = "Saved. Clear the search field to see your saved searches.";
++"SearchLens.FolderDeleted" = "The folder of “%@” was deleted. Touch and hold the saved search to delete it too.";
++"SearchLens.FolderRenamed" = "The folder “%1$@” is now called “%2$@”.";
 +"SearchLens.Delete" = "Delete";
 +"SearchLens.Searching" = "Searching…";
 +"SearchLens.Searched" = "Searched %1$@ of %2$@ chats";
@@ -46,7 +48,7 @@ index 1bf9c6b0..bca87410 100644
          "//submodules/PhoneNumberFormat:PhoneNumberFormat",
          "//submodules/TelegramIntents:TelegramIntents",
 diff --git a/submodules/ChatListUI/Sources/ChatListSearchContainerNode.swift b/submodules/ChatListUI/Sources/ChatListSearchContainerNode.swift
-index 3cf7f722..7fc1c8ab 100644
+index 3cf7f722..a1944e08 100644
 --- a/submodules/ChatListUI/Sources/ChatListSearchContainerNode.swift
 +++ b/submodules/ChatListUI/Sources/ChatListSearchContainerNode.swift
 @@ -68,6 +68,8 @@ final class ChatListSearchInteraction {
@@ -68,11 +70,20 @@ index 3cf7f722..7fc1c8ab 100644
 +    private let lensEdgeEffectView: EdgeEffectView
 +    private var lensStatuses: [ChatListSearchPaneKey: ChatListSearchLensStatus] = [:]
 +    private var isLensLayoutScheduled = false
-+    
++
      private let filterContainerNode: ChatListSearchFiltersContainerNode
      private let paneContainerNode: ChatListSearchPaneContainerNode
      private var selectionPanelNode: ChatListSearchMessageSelectionPanelNode?
-@@ -194,6 +203,8 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+@@ -167,6 +176,8 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+     private let statePromise = ValuePromise<ChatListSearchContainerNodeSearchState>()
+     
+     private var selectedFilter: ChatListSearchFilterEntry?
++    /// Whether the filter bar last showed only the tabs of a limited search.
++    private var areFiltersLimited: Bool?
+     private var selectedFilterPromise = Promise<ChatListSearchFilterEntry?>()
+     private var transitionFraction: CGFloat = 0.0
+     
+@@ -194,6 +205,8 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
              initialFilter = .topics
          }
          
@@ -81,7 +92,7 @@ index 3cf7f722..7fc1c8ab 100644
          var folder = folder
          folder = nil
          
-@@ -219,6 +230,8 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+@@ -219,6 +232,8 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
          self.presentInGlobalOverlay = presentInGlobalOverlay
          
          self.edgeEffectView = EdgeEffectView()
@@ -90,7 +101,7 @@ index 3cf7f722..7fc1c8ab 100644
          
          self.filterContainerNode = ChatListSearchFiltersContainerNode()
          self.paneContainerNode = ChatListSearchPaneContainerNode(context: context, animationCache: animationCache, animationRenderer: animationRenderer, updatedPresentationData: updatedPresentationData, peersFilter: self.peersFilter, requestPeerType: self.requestPeerType, excludedPeerIds: self.excludedPeerIds, location: location, communityId: communityId, searchQuery: self.searchQuery.get(), searchOptions: self.searchOptions.get(), navigationController: navigationController, parentController: parentController())
-@@ -376,9 +389,20 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+@@ -376,9 +391,21 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
              parentController()?.view.endEditing(true)
          }
          
@@ -101,31 +112,46 @@ index 3cf7f722..7fc1c8ab 100644
 +            self.lensStatuses[key] = status
 +            self.scheduleLensLayout()
 +        }
-+        
++
          self.view.addSubview(self.edgeEffectView)
          
          self.addSubnode(self.filterContainerNode)
 +        if displaySearchFilters, communityId == nil, requestPeerType == nil, filter.isEmpty, case .chatList(.root) = location {
-+            self.setupLens(folder: lensFolder)
++            // The downloads button opens the downloads, whichever folder is on screen.
++            self.setupLens(folder: initialFilter.isAvailableInLimitedSearch ? lensFolder : nil)
 +        }
          self.filterContainerNode.filterPressed = { [weak self] filter in
              guard let strongSelf = self else {
                  return
-@@ -427,6 +451,13 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+@@ -427,6 +454,9 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
              
              if let key = key {
                  strongSelf.paneContainerNode.requestSelectPane(key)
 +            } else if let lensController = strongSelf.lensController {
-+                if let date {
-+                    lensController.setDate(date)
-+                } else if let peer {
-+                    lensController.setChat(id: peer.0, title: peer.2)
-+                }
++                lensController.apply(suggestion: filter)
 +                strongSelf.setQuery?(nil, [], "")
              } else {
                  strongSelf.updateSearchOptions(strongSelf.currentSearchOptions.withUpdatedDate(date).withUpdatedPeer(peer), clearQuery: true)
              }
-@@ -667,6 +698,11 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+@@ -485,6 +515,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+         }
+         |> take(1)
+ 
++        let hasLens = self.lensController != nil
+         self.suggestedFiltersDisposable.set((combineLatest(suggestedPeers, self.suggestedDates.get(), self.selectedFilterPromise.get(), self.searchQuery.get(), accountPeer)
+         |> mapToSignal { peers, dates, selectedFilter, searchQuery, accountPeer -> Signal<([EnginePeer], [(Date?, Date, String?)], ChatListSearchFilterEntryId?, String?, EnginePeer?), NoError> in
+             if searchQuery?.isEmpty ?? true {
+@@ -521,6 +552,9 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+                     let isGroup: Bool
+                     if peer.id.namespace == Namespaces.Peer.SecretChat {
+                         continue
++                    } else if hasLens, case .community = peer {
++                        // Not a chat: it has no messages to search.
++                        continue
+                     } else if case let .channel(channel) = peer, case .group = channel.info {
+                         isGroup = true
+                     } else if peer.id.namespace == Namespaces.Peer.CloudGroup {
+@@ -667,6 +701,11 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
              self.paneContainerNode.location = self.location
          }
          
@@ -133,11 +159,11 @@ index 3cf7f722..7fc1c8ab 100644
 +            // The conditions are in the row, not in the field.
 +            return
 +        }
-+        
++
          if !tokensIdSet.contains(ChatListTokenId.date.rawValue) && updatedOptions?.date != nil {
               updatedOptions = updatedOptions?.withUpdatedDate(nil)
          }
-@@ -710,7 +746,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+@@ -710,7 +749,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
              tokens.append(SearchBarToken(id: ChatListTokenId.peer.rawValue, icon: image, title: peerName, permanent: false))
          }
          
@@ -146,7 +172,7 @@ index 3cf7f722..7fc1c8ab 100644
              tokens.append(SearchBarToken(id: ChatListTokenId.date.rawValue, icon: UIImage(bundleImageName: "Chat List/Search/Calendar"), title: dateTitle, permanent: false))
              
              self.suggestedDates.set(.single([]))
-@@ -723,6 +759,124 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+@@ -723,6 +762,124 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
          }
      }
      
@@ -160,7 +186,7 @@ index 3cf7f722..7fc1c8ab 100644
 +        })
 +        self.lensController = lensController
 +        self.view.addSubview(self.lensEdgeEffectView)
-+        
++
 +        lensController.conditionsUpdated = { [weak self] in
 +            self?.applyLensConditions()
 +        }
@@ -185,7 +211,7 @@ index 3cf7f722..7fc1c8ab 100644
 +        }
 +        self.applyLensConditions()
 +    }
-+    
++
 +    private func applyLensConditions() {
 +        guard let lensController = self.lensController else {
 +            return
@@ -196,12 +222,12 @@ index 3cf7f722..7fc1c8ab 100644
 +        if options.date != nil {
 +            self.suggestedDates.set(.single([]))
 +        }
-+        if lensController.isLimited, let key = self.paneContainerNode.currentPaneKey, !defaultAvailableSearchPanes(isForum: false, hasDownloads: false, hasPublicPosts: false, isLimited: true).contains(key) {
++        if lensController.isLimited, let key = self.paneContainerNode.currentPaneKey, !key.filter.isAvailableInLimitedSearch {
 +            self.paneContainerNode.requestSelectPane(.chats)
 +        }
 +        self.scheduleLensLayout()
 +    }
-+    
++
 +    /// The row's height may change, and the results with it: a layout, once for all the changes made in one go.
 +    private func scheduleLensLayout() {
 +        guard self.lensController != nil, self.validLayout != nil, !self.isLensLayoutScheduled else {
@@ -218,7 +244,7 @@ index 3cf7f722..7fc1c8ab 100644
 +            }
 +        }
 +    }
-+    
++
 +    /// Lays the row out and returns the room it takes under the search field.
 +    private func updateLens(layout: ContainerViewLayout, topInset: CGFloat, transition: ContainedViewLayoutTransition) -> CGFloat {
 +        guard let lensController = self.lensController else {
@@ -226,7 +252,7 @@ index 3cf7f722..7fc1c8ab 100644
 +        }
 +        let key = self.paneContainerNode.currentPaneKey ?? .chats
 +        lensController.updateType(key)
-+        
++
 +        let origin = CGPoint(x: 0.0, y: topInset - ChatListSearchLensComponent.rowOverlap)
 +        let size = self.lensView.update(
 +            transition: ComponentTransition(transition),
@@ -260,18 +286,18 @@ index 3cf7f722..7fc1c8ab 100644
 +                transition.updateFrame(view: lensView, frame: frame)
 +            }
 +        }
-+        
++
 +        let effectFrame = CGRect(origin: CGPoint(), size: CGSize(width: layout.size.width, height: frame.maxY + 16.0))
 +        transition.updateFrame(view: self.lensEdgeEffectView, frame: effectFrame)
 +        self.lensEdgeEffectView.update(content: self.presentationData.theme.list.plainBackgroundColor, alpha: 1.0, rect: effectFrame, edge: .top, edgeSize: 20.0, transition: ComponentTransition(transition))
-+        
++
 +        return frame.maxY - topInset
 +    }
-+    
++
      private func updateTheme(theme: PresentationTheme) {
          self.backgroundColor = self.peersFilter.contains(.excludeRecent) ? nil : theme.chatList.backgroundColor
          
-@@ -740,6 +894,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+@@ -740,6 +897,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
          
          self.searchQuery.set(.single(searchQuery))
          self.searchQueryValue = searchQuery
@@ -279,7 +305,7 @@ index 3cf7f722..7fc1c8ab 100644
          
          self.suggestedDates.set(.single(suggestDates(for: text, strings: self.presentationData.strings, dateTimeFormat: self.presentationData.dateTimeFormat)))
      }
-@@ -778,8 +933,12 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+@@ -778,8 +936,12 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
          self.selectedFilterPromise.set(.single(self.selectedFilter))
          self.transitionFraction = transitionFraction
          
@@ -293,16 +319,47 @@ index 3cf7f722..7fc1c8ab 100644
          }
      }
      
-@@ -869,7 +1028,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+@@ -807,6 +969,13 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+         default:
+             key = .chats
+         }
++        if let lensController = self.lensController, lensController.isLimited {
++            lensController.searchRequested(filter: key.filter, query: query)
++            // The tab has to be back before it is selected.
++            if !key.filter.isAvailableInLimitedSearch, let (layout, navigationBarHeight) = self.validLayout {
++                self.containerLayoutUpdated(layout, navigationBarHeight: navigationBarHeight, transition: .immediate)
++            }
++        }
+         self.paneContainerNode.requestSelectPane(key)
+         self.updateSearchOptions(self.currentSearchOptions)
+         self.searchTextUpdated(text: query ?? "")
+@@ -865,14 +1034,23 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+             isForum = true
+         }
+         
++        let isLimited = self.lensController?.isLimited ?? false
+         let filters: [ChatListSearchFilter]
          if let suggestedFilters = self.suggestedFilters, !suggestedFilters.isEmpty {
              filters = suggestedFilters
          } else {
 -            filters = defaultAvailableSearchPanes(isForum: isForum, hasDownloads: self.hasDownloads, hasPublicPosts: self.showPublicPostsTab).map(\.filter)
-+            filters = defaultAvailableSearchPanes(isForum: isForum, hasDownloads: self.hasDownloads, hasPublicPosts: self.showPublicPostsTab, isLimited: self.lensController?.isLimited ?? false).map(\.filter)
++            filters = defaultAvailableSearchPanes(isForum: isForum, hasDownloads: self.hasDownloads, hasPublicPosts: self.showPublicPostsTab, isLimited: isLimited).map(\.filter)
          }
          
-         self.filterContainerNode.update(size: self.filterContainerFrame(layout: layout).size, sideInset: 0.0, filters: filters.map { .filter($0) }, displayGlobalPostsNewBadge: self.displayGlobalPostsNewBadge, selectedFilter: self.selectedFilter?.id, transitionFraction: self.transitionFraction, presentationData: self.presentationData, transition: .animated(duration: 0.4, curve: .spring))
-@@ -881,7 +1040,8 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+-        self.filterContainerNode.update(size: self.filterContainerFrame(layout: layout).size, sideInset: 0.0, filters: filters.map { .filter($0) }, displayGlobalPostsNewBadge: self.displayGlobalPostsNewBadge, selectedFilter: self.selectedFilter?.id, transitionFraction: self.transitionFraction, presentationData: self.presentationData, transition: .animated(duration: 0.4, curve: .spring))
++        let updateFilters: (ChatListSearchFilterEntryId?) -> Void = { selectedFilter in
++            self.filterContainerNode.update(size: self.filterContainerFrame(layout: layout).size, sideInset: 0.0, filters: filters.map { .filter($0) }, displayGlobalPostsNewBadge: self.displayGlobalPostsNewBadge, selectedFilter: selectedFilter, transitionFraction: self.transitionFraction, presentationData: self.presentationData, transition: .animated(duration: 0.4, curve: .spring))
++        }
++        if let areFiltersLimited = self.areFiltersLimited, areFiltersLimited != isLimited {
++            // Tabs come or go around the selected one. The bar scrolls to a tab only when it gets selected.
++            updateFilters(nil)
++        }
++        self.areFiltersLimited = isLimited
++        updateFilters(self.selectedFilter?.id)
+     }
+ 
+     override public func containerLayoutUpdated(_ layout: ContainerViewLayout, navigationBarHeight: CGFloat, transition: ContainedViewLayoutTransition) {
+@@ -881,7 +1059,8 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
          let isFirstTime = self.validLayout == nil
          self.validLayout = (layout, navigationBarHeight)
          
@@ -312,7 +369,7 @@ index 3cf7f722..7fc1c8ab 100644
          
          transition.updateFrame(node: self.filterContainerNode, frame: self.filterContainerFrame(layout: layout))
          self.updateFilterContainerNode(layout: layout, transition: transition)
-@@ -1062,7 +1222,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
+@@ -1062,7 +1241,7 @@ public final class ChatListSearchContainerNode: SearchDisplayControllerContentNo
              isForum = true
          }
          if self.displaySearchFilters {
@@ -778,12 +835,141 @@ index 00000000..dae8c2b7
 +        return view.update(component: self, availableSize: availableSize, transition: transition)
 +    }
 +}
+diff --git a/submodules/ChatListUI/Sources/ChatListSearchLensConditions.swift b/submodules/ChatListUI/Sources/ChatListSearchLensConditions.swift
+new file mode 100644
+index 00000000..b48accda
+--- /dev/null
++++ b/submodules/ChatListUI/Sources/ChatListSearchLensConditions.swift
+@@ -0,0 +1,123 @@
++import Foundation
++import TelegramCore
++import TelegramUIPreferences
++import AccountContext
++
++extension ChatListSearchFilter {
++    /// Whether the tab has something to show when only some of the account's chats are searched. Downloads, found
++    /// channels, apps and posts are not a folder's.
++    var isAvailableInLimitedSearch: Bool {
++        switch self {
++        case .publicPosts, .channels, .apps, .globalPosts, .downloads:
++            return false
++        default:
++            return true
++        }
++    }
++}
++
++/// What the row under the search field has chosen, and how it changes.
++struct ChatListSearchLensConditions: Equatable {
++    struct Folder: Equatable {
++        var id: Int32
++        var title: String
++    }
++
++    struct Period: Equatable {
++        var minDate: Int32?
++        var maxDate: Int32
++        var title: String
++        /// Set for the menu's periods; a date suggested by the typed words has none.
++        var lastDays: Int32?
++    }
++
++    var folder: Folder?
++    /// Nil for all chats.
++    var chats: [SavedSearchLens.Peer]?
++    var author: SavedSearchLens.Peer?
++    var period: Period?
++
++    /// Whether only some of the account's chats are searched. Without it, the search is the usual global one.
++    var isLimited: Bool {
++        return self.folder != nil || self.chats != nil || self.author != nil
++    }
++
++    /// The search covers all of the account again.
++    mutating func removeLimits() {
++        self.folder = nil
++        self.chats = nil
++        self.author = nil
++    }
++
++    /// The search is opened, or asked again from elsewhere. A tab that a folder does not have needs the whole account,
++    /// and so do words that come with it (the artist tapped in the player): they were not typed in a folder.
++    mutating func searchRequested(filter: ChatListSearchFilter, query: String?) {
++        if !filter.isAvailableInLimitedSearch || !(query ?? "").isEmpty {
++            self.removeLimits()
++        }
++    }
++
++    /// A date or a chat suggested by the typed words: only what was tapped changes. The folder stays if the chat is in it.
++    mutating func apply(suggestion: ChatListSearchFilter, folderPeerIds: Set<EnginePeer.Id>) {
++        switch suggestion {
++        case let .date(minDate, maxDate, title):
++            self.period = Period(minDate: minDate, maxDate: maxDate, title: title, lastDays: nil)
++        case let .peer(id, _, _, title):
++            if !folderPeerIds.contains(id) {
++                self.folder = nil
++            }
++            self.chats = [SavedSearchLens.Peer(id: id, title: title)]
++        default:
++            break
++        }
++    }
++
++    /// A tap on a chat in the menu, which lists `extraChats` (chosen, but not among the most recent) and `recentChats`.
++    /// In a folder all chats are ticked at first, and at least one stays; in the whole chat list none is.
++    mutating func toggleChat(id: EnginePeer.Id, extraChats: [SavedSearchLens.Peer], recentChats: [SavedSearchLens.Peer]) {
++        let isFolder = self.folder != nil
++        var selectedIds: Set<EnginePeer.Id>
++        if let chats = self.chats {
++            selectedIds = Set(chats.map(\.id))
++        } else {
++            selectedIds = isFolder ? Set(recentChats.map(\.id)) : Set()
++        }
++        if selectedIds.contains(id) {
++            if isFolder && selectedIds.count == 1 {
++                return
++            }
++            selectedIds.remove(id)
++        } else {
++            selectedIds.insert(id)
++        }
++        if selectedIds.isEmpty || (isFolder && selectedIds == Set(recentChats.map(\.id))) {
++            self.chats = nil
++        } else {
++            self.chats = (extraChats + recentChats).filter { selectedIds.contains($0.id) }
++        }
++    }
++}
++
++/// What became of the folder of a saved search.
++enum SavedSearchLensFolderState: Equatable {
++    /// The search has no folder.
++    case none
++    case found(ChatListSearchLensConditions.Folder)
++    /// The folder has another title than when the search was saved. It may also be another folder: Telegram gives the id
++    /// of a deleted folder to a new one.
++    case renamed(ChatListSearchLensConditions.Folder, previousTitle: String)
++    case deleted
++}
++
++func savedSearchLensFolderState(_ lens: SavedSearchLens, folders: [ChatListSearchLensConditions.Folder]) -> SavedSearchLensFolderState {
++    guard let folderId = lens.folderId else {
++        return .none
++    }
++    guard let folder = folders.first(where: { $0.id == folderId }) else {
++        return .deleted
++    }
++    if let previousTitle = lens.folderTitle, previousTitle != folder.title {
++        return .renamed(folder, previousTitle: previousTitle)
++    }
++    return .found(folder)
++}
 diff --git a/submodules/ChatListUI/Sources/ChatListSearchLensController.swift b/submodules/ChatListUI/Sources/ChatListSearchLensController.swift
 new file mode 100644
-index 00000000..bfc3226f
+index 00000000..01f5e8c5
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/ChatListSearchLensController.swift
-@@ -0,0 +1,632 @@
+@@ -0,0 +1,641 @@
 +import Foundation
 +import UIKit
 +import Display
@@ -821,26 +1007,9 @@ index 00000000..bfc3226f
 +    private static let maxChats = 50
 +    private static let maxNameLength = 32
 +
-+    struct Folder: Equatable {
-+        var id: Int32
-+        var title: String
-+    }
-+
-+    struct Period: Equatable {
-+        var minDate: Int32?
-+        var maxDate: Int32
-+        var title: String
-+        /// Set for the menu's periods; a date suggested by the typed words has none.
-+        var lastDays: Int32?
-+    }
-+
-+    private struct Conditions: Equatable {
-+        var folder: Folder?
-+        /// Nil for all chats.
-+        var chats: [SavedSearchLens.Peer]?
-+        var author: SavedSearchLens.Peer?
-+        var period: Period?
-+    }
++    typealias Conditions = ChatListSearchLensConditions
++    typealias Folder = ChatListSearchLensConditions.Folder
++    typealias Period = ChatListSearchLensConditions.Period
 +
 +    private let context: AccountContext
 +    private let getPresentationData: () -> PresentationData
@@ -859,9 +1028,12 @@ index 00000000..bfc3226f
 +    private(set) var query: String = ""
 +    private(set) var type: ChatListSearchPaneKey = .chats
 +
-+    private var folders: [ChatListFilter] = []
++    /// Nil until they are loaded.
++    private var folders: [Folder]?
 +    private var saved: [SavedSearchLens] = []
 +    private var folderChats: EngineSearchScopeChats?
++    /// Chosen chats that are not among `folderChats.peers`. They stay in the menu while it is open, ticked or not.
++    private var extraMenuChats: [SavedSearchLens.Peer] = []
 +    /// The menu to open once the chats are known.
 +    private var openMenuWithFolderChats: (() -> Void)?
 +
@@ -889,7 +1061,12 @@ index 00000000..bfc3226f
 +            guard let self else {
 +                return
 +            }
-+            self.folders = folders
++            self.folders = folders.compactMap { folder in
++                guard case let .filter(id, title, _, _) = folder else {
++                    return nil
++                }
++                return Folder(id: id, title: title.text)
++            }
 +            self.appearanceUpdated?()
 +        })
 +        if self.isLimited {
@@ -911,14 +1088,15 @@ index 00000000..bfc3226f
 +
 +    /// Whether only some of the account's chats are searched. Without it, the search is the usual global one.
 +    var isLimited: Bool {
-+        return self.conditions.folder != nil || self.conditions.chats != nil || self.conditions.author != nil
++        return self.conditions.isLimited
 +    }
 +
 +    var scope: ChatListSearchLensScope? {
 +        guard self.isLimited else {
 +            return nil
 +        }
-+        return ChatListSearchLensScope(peerIds: self.conditions.chats?.map(\.id) ?? self.folderChats?.peers.map(\.id), authorId: self.conditions.author?.id)
++        let chatIds = self.conditions.chats?.map(\.id)
++        return ChatListSearchLensScope(peerIds: chatIds ?? self.folderChats?.peers.map(\.id), namedPeerIds: chatIds.map(Set.init) ?? self.folderChats?.allPeerIds ?? Set(), authorId: self.conditions.author?.id)
 +    }
 +
 +    var date: (Int32?, Int32, String)? {
@@ -938,21 +1116,18 @@ index 00000000..bfc3226f
 +        self.type = type
 +    }
 +
-+    /// A date suggested by the typed words.
-+    func setDate(_ date: (Int32?, Int32, String)) {
++    /// A date or a chat suggested by the typed words was tapped.
++    func apply(suggestion: ChatListSearchFilter) {
++        let folderPeerIds = self.folderChats?.allPeerIds ?? Set()
 +        self.updateConditions { conditions in
-+            conditions.period = Period(minDate: date.0, maxDate: date.1, title: date.2, lastDays: nil)
++            conditions.apply(suggestion: suggestion, folderPeerIds: folderPeerIds)
 +        }
 +    }
 +
-+    /// A chat suggested by the typed words: the search is limited to it.
-+    func setChat(id: EnginePeer.Id, title: String) {
-+        let isInFolder = self.folderChats?.peers.contains(where: { $0.id == id }) ?? false
++    /// The search is opened, or asked again from elsewhere: with words of its own or for the downloads, it leaves the folder.
++    func searchRequested(filter: ChatListSearchFilter, query: String?) {
 +        self.updateConditions { conditions in
-+            if !isInFolder {
-+                conditions.folder = nil
-+            }
-+            conditions.chats = [SavedSearchLens.Peer(id: id, title: title)]
++            conditions.searchRequested(filter: filter, query: query)
 +        }
 +    }
 +
@@ -980,12 +1155,16 @@ index 00000000..bfc3226f
 +        self.folderChatsDisposable.set((context.engine.peers.currentChatListFilters()
 +        |> take(1)
 +        |> mapToSignal { folders -> Signal<EngineSearchScopeChats, NoError> in
++            guard let folderId else {
++                return context.engine.messages.searchScopeChats(predicate: nil, limit: ChatListSearchLensController.maxChats)
++            }
 +            for folder in folders {
 +                if case let .filter(id, _, _, data) = folder, id == folderId {
 +                    return context.engine.messages.searchScopeChats(predicate: chatListFilterPredicate(filter: data, accountPeerId: context.account.peerId), limit: ChatListSearchLensController.maxChats)
 +                }
 +            }
-+            return context.engine.messages.searchScopeChats(predicate: nil, limit: ChatListSearchLensController.maxChats)
++            // Deleted meanwhile: it has no chats, which is not the same as all chats.
++            return .single(.empty)
 +        }
 +        |> deliverOnMainQueue).startStrict(next: { [weak self] folderChats in
 +            guard let self else {
@@ -1068,12 +1247,15 @@ index 00000000..bfc3226f
 +            return self.strings.DialogList_SavedMessages
 +        }
 +        let presentationData = self.getPresentationData()
++        if let user = self.folderChats?.secretChatUsers[peer.id] {
++            return "🔒 " + user.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
++        }
 +        return peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder)
 +    }
 +
 +    /// The current search as a saved one, whatever its name.
 +    private func snapshot(id: Int32, name: String) -> SavedSearchLens {
-+        return SavedSearchLens(id: id, name: name, query: self.query, folderId: self.conditions.folder?.id, chats: self.conditions.chats, author: self.conditions.author, lastDays: self.conditions.period?.lastDays, type: self.typeId(self.type))
++        return SavedSearchLens(id: id, name: name, query: self.query, folderId: self.conditions.folder?.id, folderTitle: self.conditions.folder?.title, chats: self.conditions.chats, author: self.conditions.author, lastDays: self.conditions.period?.lastDays, type: self.typeId(self.type))
 +    }
 +
 +    var chips: [ChatListSearchLensComponent.Chip] {
@@ -1109,7 +1291,7 @@ index 00000000..bfc3226f
 +
 +        // A date from the typed words is a fixed one; a saved search counts its days from the day it is used.
 +        let canSave = !self.query.isEmpty && !(self.conditions.period != nil && self.conditions.period?.lastDays == nil)
-+        if canSave, !self.saved.contains(where: { self.snapshot(id: $0.id, name: $0.name) == $0 }) {
++        if canSave, !self.saved.contains(where: { self.snapshot(id: $0.id, name: $0.name).isSameSearch(as: $0) }) {
 +            result.append(ChatListSearchLensComponent.Chip(id: .save, title: strings.SearchLens_Save, icon: .star, isActive: false, hasMenu: false))
 +        }
 +        return result
@@ -1152,6 +1334,8 @@ index 00000000..bfc3226f
 +                guard let self, let sourceView, sourceView.window != nil else {
 +                    return
 +                }
++                let recentIds = Set(self.folderChats?.peers.map(\.id) ?? [])
++                self.extraMenuChats = (self.conditions.chats ?? []).filter { !recentIds.contains($0.id) }
 +                self.presentMenu(sourceView: sourceView, items: self.chatItems())
 +            }
 +        case .author:
@@ -1210,16 +1394,13 @@ index 00000000..bfc3226f
 +            self?.setFolder(nil)
 +        }))
 +        var hasFolders = false
-+        for folder in self.folders {
-+            guard case let .filter(id, title, _, _) = folder else {
-+                continue
-+            }
++        for folder in self.folders ?? [] {
 +            if !hasFolders {
 +                hasFolders = true
 +                items.append(.separator)
 +            }
-+            items.append(self.choiceItem(title: title.text, isSelected: id == currentId, action: { [weak self] in
-+                self?.setFolder(Folder(id: id, title: title.text))
++            items.append(self.choiceItem(title: folder.title, isSelected: folder.id == currentId, action: { [weak self] in
++                self?.setFolder(folder)
 +            }))
 +        }
 +        return items
@@ -1262,6 +1443,11 @@ index 00000000..bfc3226f
 +            }
 +        }))
 +        items.append(.separator)
++        for chat in self.extraMenuChats {
++            items.append(item(title: chat.title, isSelected: selectedIds.contains(chat.id), update: { controller in
++                controller.toggleChat(id: chat.id)
++            }))
++        }
 +        for peer in folderChats.peers {
 +            let title = self.title(of: peer)
 +            items.append(item(title: title, isSelected: isFolder && allSelected || selectedIds.contains(peer.id), update: { controller in
@@ -1271,30 +1457,14 @@ index 00000000..bfc3226f
 +        return items
 +    }
 +
-+    /// In a folder all chats are ticked at first, and at least one stays; in the whole chat list none is.
 +    private func toggleChat(id: EnginePeer.Id) {
 +        guard let folderChats = self.folderChats else {
 +            return
 +        }
-+        let all = folderChats.peers.map { SavedSearchLens.Peer(id: $0.id, title: self.title(of: $0)) }
-+        let isFolder = self.conditions.folder != nil
-+        var selectedIds: Set<EnginePeer.Id>
-+        if let chats = self.conditions.chats {
-+            selectedIds = Set(chats.map(\.id))
-+        } else {
-+            selectedIds = isFolder ? Set(all.map(\.id)) : Set()
-+        }
-+        if selectedIds.contains(id) {
-+            if isFolder && selectedIds.count == 1 {
-+                return
-+            }
-+            selectedIds.remove(id)
-+        } else {
-+            selectedIds.insert(id)
-+        }
-+        let chats = all.filter { selectedIds.contains($0.id) }
++        let recentChats = folderChats.peers.map { SavedSearchLens.Peer(id: $0.id, title: self.title(of: $0)) }
++        let extraChats = self.extraMenuChats
 +        self.updateConditions { conditions in
-+            conditions.chats = chats.isEmpty || chats.count == all.count ? nil : chats
++            conditions.toggleChat(id: id, extraChats: extraChats, recentChats: recentChats)
 +        }
 +    }
 +
@@ -1389,22 +1559,47 @@ index 00000000..bfc3226f
 +            let _ = updateSearchLensSettings(engine: self.context.engine, { settings in
 +                var settings = settings
 +                let id = (settings.saved.map(\.id).max() ?? 0) + 1
-+                settings.saved.insert(SavedSearchLens(id: id, name: lens.name, query: lens.query, folderId: lens.folderId, chats: lens.chats, author: lens.author, lastDays: lens.lastDays, type: lens.type), at: 0)
++                settings.saved.insert(SavedSearchLens(id: id, name: lens.name, query: lens.query, folderId: lens.folderId, folderTitle: lens.folderTitle, chats: lens.chats, author: lens.author, lastDays: lens.lastDays, type: lens.type), at: 0)
 +                return settings
 +            }).startStandalone()
-+            self.present(UndoOverlayController(presentationData: self.getPresentationData(), content: .succeed(text: strings.SearchLens_Saved, timeout: 2.5, customUndoText: nil), elevatedLayout: false, action: { _ in return true }))
++            self.presentToast(.succeed(text: strings.SearchLens_Saved, timeout: 2.5, customUndoText: nil))
 +        }))
++    }
++
++    private func presentToast(_ content: UndoOverlayContent) {
++        self.present(UndoOverlayController(presentationData: self.getPresentationData(), content: content, elevatedLayout: false, action: { _ in return true }))
 +    }
 +
 +    private func apply(savedId: Int32) {
 +        guard let lens = self.saved.first(where: { $0.id == savedId }) else {
 +            return
 +        }
-+        var folder: Folder?
-+        for item in self.folders {
-+            if case let .filter(id, title, _, _) = item, id == lens.folderId {
-+                folder = Folder(id: id, title: title.text)
++        guard let folders = self.folders else {
++            return
++        }
++        let strings = self.strings
++        let folder: Folder?
++        switch savedSearchLensFolderState(lens, folders: folders) {
++        case .none:
++            folder = nil
++        case let .found(value):
++            folder = value
++        case let .renamed(value, previousTitle):
++            folder = value
++            self.presentToast(.info(title: nil, text: strings.SearchLens_FolderRenamed(previousTitle, value.title).string, timeout: 4.0, customUndoText: nil))
++            let _ = updateSearchLensSettings(engine: self.context.engine, { settings in
++                var settings = settings
++                settings.saved = settings.saved.map { $0.id == savedId ? $0.withUpdatedFolderTitle(value.title) : $0 }
++                return settings
++            }).startStandalone()
++        case .deleted:
++            // The chosen chats are still known without it. All of a folder that is gone are not: searching everything
++            // instead would pass for the saved search.
++            guard lens.chats != nil else {
++                self.presentToast(.info(title: nil, text: strings.SearchLens_FolderDeleted(lens.name).string, timeout: 4.0, customUndoText: nil))
++                return
 +            }
++            folder = nil
 +        }
 +        let period = lens.lastDays.flatMap { self.period(lastDays: $0) }
 +        self.updateConditions { conditions in
@@ -1418,10 +1613,10 @@ index 00000000..bfc3226f
 +}
 diff --git a/submodules/ChatListUI/Sources/ChatListSearchLensMessages.swift b/submodules/ChatListUI/Sources/ChatListSearchLensMessages.swift
 new file mode 100644
-index 00000000..690261d7
+index 00000000..5aa6e5cc
 --- /dev/null
 +++ b/submodules/ChatListUI/Sources/ChatListSearchLensMessages.swift
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,89 @@
 +import Foundation
 +import SwiftSignalKit
 +import TelegramCore
@@ -1430,7 +1625,18 @@ index 00000000..690261d7
 +struct ChatListSearchLensScope: Equatable {
 +    /// Nil until the folder's chats are known.
 +    var peerIds: [EnginePeer.Id]?
++    /// The chats that typed words can find by name: all of the folder's, not only those whose messages are searched.
++    var namedPeerIds: Set<EnginePeer.Id>
 +    var authorId: EnginePeer.Id?
++}
++
++/// Whether the typed words find "Saved Messages" by its name. Like any other chat, it has to be among those searched.
++func chatListSearchFindsSavedMessages(query: String, title: String, accountPeerId: EnginePeer.Id, lensScope: ChatListSearchLensScope?) -> Bool {
++    let query = query.lowercased()
++    guard query.count > 1, title.lowercased().hasPrefix(query) || "saved messages".hasPrefix(query) else {
++        return false
++    }
++    return lensScope?.namedPeerIds.contains(accountPeerId) ?? true
 +}
 +
 +/// How a limited search went: whether every chat answered.
@@ -1468,7 +1674,8 @@ index 00000000..690261d7
 +    }
 +
 +    func loadMore() {
-+        guard let state = self.state, !state.result.completed else {
++        // Asked at every scroll near the end: the found messages are put together only if there is a page to load.
++        guard !self.isLoading, let state = self.state, !state.result.completed else {
 +            return
 +        }
 +        self.load(.more)
@@ -1500,7 +1707,7 @@ index 00000000..690261d7
 +    }
 +}
 diff --git a/submodules/ChatListUI/Sources/ChatListSearchListPaneNode.swift b/submodules/ChatListUI/Sources/ChatListSearchListPaneNode.swift
-index 4fb16d5a..dc2bfde3 100644
+index 4fb16d5a..1b1ba3f2 100644
 --- a/submodules/ChatListUI/Sources/ChatListSearchListPaneNode.swift
 +++ b/submodules/ChatListUI/Sources/ChatListSearchListPaneNode.swift
 @@ -528,9 +528,9 @@ public enum ChatListSearchEntry: Comparable, Identifiable {
@@ -1665,31 +1872,30 @@ index 4fb16d5a..dc2bfde3 100644
  
              if key == .downloads {
                  let queryTokens = stringIndexTokens(query ?? "", transliteration: .combined)
-@@ -2477,6 +2510,13 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+@@ -2477,6 +2510,12 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
                      let updatedLocalPeers = predicate |> mapToSignal { predicate in
                          return context.engine.contacts.searchLocalPeers(query: query.lowercased(), predicate: predicate)
                      }
 +                    |> map { peers -> [EngineRenderedPeer] in
 +                        if let lensScope {
-+                            let peerIds = Set(lensScope.peerIds ?? [])
-+                            return peers.filter { peerIds.contains($0.peerId) }
++                            return peers.filter { lensScope.namedPeerIds.contains($0.peerId) }
 +                        }
 +                        return peers
 +                    }
                      |> mapToSignal { peers -> Signal<[EngineRenderedPeer], NoError> in
                          return context.engine.data.subscribe(
                              EngineDataMap(peers.map { peer in
-@@ -2505,6 +2545,9 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+@@ -2505,6 +2544,9 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
                              guard let peer = peer.peer.peer else {
                                  return false
                              }
-+                            if let lensScope, !(lensScope.peerIds?.contains(peer.id) ?? false) {
++                            if let lensScope, !lensScope.namedPeerIds.contains(peer.id) {
 +                                return false
 +                            }
                              return peer.indexName.matchesByTokens(query)
                          }
  
-@@ -2786,7 +2829,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+@@ -2786,7 +2828,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
              } else if case .savedMessagesChats = location {
                  foundRemotePeers = .single(([], [], [], false))
              } else if let query = query, case .chats = key {
@@ -1698,7 +1904,7 @@ index 4fb16d5a..dc2bfde3 100644
                      foundRemotePeers = .single(([], [], [], false))
                  } else {
                      foundRemotePeers = (
-@@ -2863,7 +2906,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+@@ -2863,7 +2905,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
              }
  
              let foundPublicMessages: Signal<([FoundRemoteMessages], Bool), NoError>
@@ -1707,7 +1913,7 @@ index 4fb16d5a..dc2bfde3 100644
                  let searchSignal = context.engine.messages.searchHashtagPosts(hashtag: finalQuery, state: nil, limit: 10)
  
                  let loadMore: Signal<([FoundRemoteMessages], Bool), NoError>
-@@ -2939,6 +2982,45 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+@@ -2939,6 +2981,45 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
              } else if key == .apps || options?.topicIconFileId != nil {
                  // A topic icon filters the forum's topics, not its messages.
                  foundRemoteMessages = .single(([FoundRemoteMessages(messages: [], readCounters: [:], threadsData: [:], totalCount: 0)], false))
@@ -1753,7 +1959,16 @@ index 4fb16d5a..dc2bfde3 100644
              } else if key == .globalPosts && (cleanFinalQuery.isEmpty || approvedGlobalPostQueryState?.query != finalQuery) {
                  if cleanFinalQuery.isEmpty {
                      foundRemoteMessages = defaultFoundRemoteMessages.get()
-@@ -3522,10 +3604,12 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+@@ -3349,7 +3430,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+                 }
+ 
+                 let lowercasedQuery = finalQuery.lowercased()
+-                if lowercasedQuery.count > 1 && (presentationData.strings.DialogList_SavedMessages.lowercased().hasPrefix(lowercasedQuery) || "saved messages".hasPrefix(lowercasedQuery)) {
++                if chatListSearchFindsSavedMessages(query: finalQuery, title: presentationData.strings.DialogList_SavedMessages, accountPeerId: accountPeer.id, lensScope: lensScope) {
+                     if !existingPeerIds.contains(accountPeer.id), filteredPeer(EnginePeer(accountPeer), EnginePeer(accountPeer)) {
+                         existingPeerIds.insert(accountPeer.id)
+                         entries.append(.localPeer(EnginePeer(accountPeer), nil, nil, index, presentationData.theme, presentationData.strings, presentationData.nameSortOrder, presentationData.nameDisplayOrder, localExpandType, nil, false, false, nil))
+@@ -3522,10 +3603,12 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
                      }
  
                      let hadAnySearchMessagesBefore = hadAnySearchMessages.with { $0 }
@@ -1768,7 +1983,7 @@ index 4fb16d5a..dc2bfde3 100644
                              index += 1
                          }
                      } else {
-@@ -3560,7 +3644,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+@@ -3560,7 +3643,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
  
                                  //TODO:requiresPremiumForMessaging
                                  hasAnyMessages = true
@@ -1777,7 +1992,7 @@ index 4fb16d5a..dc2bfde3 100644
                                  index += 1
                              }
                          }
-@@ -3568,8 +3652,8 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+@@ -3568,8 +3651,8 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
                          if hasAnyMessages {
                              let _ = hadAnySearchMessages.swap(true)
                          } else {
@@ -1788,7 +2003,7 @@ index 4fb16d5a..dc2bfde3 100644
                                  break
                              default:
                                  if let data = context.currentAppConfiguration.with({ $0 }).data, data["ios_killswitch_empty_search_footer"] != nil {
-@@ -3598,7 +3682,11 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+@@ -3598,7 +3681,11 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
              }
          }
  
@@ -1801,7 +2016,7 @@ index 4fb16d5a..dc2bfde3 100644
              updateSearchContexts { previousMap in
                  var updatedMap = previousMap
                  var isSearching = false
-@@ -4088,7 +4176,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+@@ -4088,7 +4175,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
                          }
                      }
  
@@ -1810,7 +2025,7 @@ index 4fb16d5a..dc2bfde3 100644
                          entriesAndFlags = filteredEntries
                      }
                  }
-@@ -5788,7 +5876,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+@@ -5788,7 +5875,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
                                  emptyResultsTitle = strongSelf.presentationData.strings.ChatList_Search_NoResults
                                  emptyResultsText = strongSelf.presentationData.strings.ChatList_Search_NoResultsQueryDescription(query).string
                              } else {
@@ -1819,7 +2034,7 @@ index 4fb16d5a..dc2bfde3 100644
                                      emptyResultsTitle = strongSelf.presentationData.strings.ChatList_Search_NoResultsFilter
                                      if strongSelf.tagMask == .photoOrVideo {
                                          emptyResultsText = strongSelf.presentationData.strings.ChatList_Search_NoResultsFitlerMedia
-@@ -5922,6 +6010,10 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
+@@ -5922,6 +6009,10 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
          return nil
      }
  
@@ -1831,7 +2046,7 @@ index 4fb16d5a..dc2bfde3 100644
          self.interaction.dismissInput()
          let _ = (self.searchScopePromise.get()
 diff --git a/submodules/ChatListUI/Sources/ChatListSearchPaneContainerNode.swift b/submodules/ChatListUI/Sources/ChatListSearchPaneContainerNode.swift
-index 13cd7d4b..2a944e80 100644
+index 13cd7d4b..52d34d05 100644
 --- a/submodules/ChatListUI/Sources/ChatListSearchPaneContainerNode.swift
 +++ b/submodules/ChatListUI/Sources/ChatListSearchPaneContainerNode.swift
 @@ -25,6 +25,7 @@ protocol ChatListSearchPaneNode: ASDisplayNode {
@@ -1857,11 +2072,173 @@ index 13cd7d4b..2a944e80 100644
          result.removeAll(where: { $0 == .downloads })
      }
 +    if isLimited {
-+        result.removeAll(where: { [.publicPosts, .channels, .apps, .globalPosts, .downloads].contains($0) })
++        result.removeAll(where: { !$0.filter.isAvailableInLimitedSearch })
 +    }
      
      return result
  }
+diff --git a/submodules/ChatListUI/Tests/ChatListSearchLensConditionsTests.swift b/submodules/ChatListUI/Tests/ChatListSearchLensConditionsTests.swift
+new file mode 100644
+index 00000000..0fe0a71d
+--- /dev/null
++++ b/submodules/ChatListUI/Tests/ChatListSearchLensConditionsTests.swift
+@@ -0,0 +1,156 @@
++import XCTest
++import TelegramCore
++import Postbox
++import AccountContext
++import TelegramUIPreferences
++@testable import ChatListUI
++
++/// The row of conditions under the chat list's search field: what each tap changes, and what it leaves alone.
++final class ChatListSearchLensConditionsTests: XCTestCase {
++    private typealias Conditions = ChatListSearchLensConditions
++    private typealias Chat = SavedSearchLens.Peer
++
++    private func chat(_ id: Int64, _ title: String) -> Chat {
++        return Chat(id: EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(id)), title: title)
++    }
++
++    private lazy var anna = self.chat(1, "Anna")
++    private lazy var boris = self.chat(2, "Boris")
++    private lazy var old = self.chat(3, "Old")
++
++    private let project = Conditions.Folder(id: 5, title: "Project")
++    private let period = Conditions.Period(minDate: 100, maxDate: 200, title: "Last 30 days", lastDays: 30)
++
++    // MARK: Tabs
++
++    func testTheDownloadsAreNotLimitedToAFolder() {
++        XCTAssertFalse(ChatListSearchFilter.downloads.isAvailableInLimitedSearch)
++        XCTAssertTrue(ChatListSearchFilter.chats.isAvailableInLimitedSearch)
++        XCTAssertTrue(ChatListSearchFilter.files.isAvailableInLimitedSearch)
++
++        XCTAssertEqual(defaultAvailableSearchPanes(isForum: false, hasDownloads: true, hasPublicPosts: true, isLimited: true), [.chats, .media, .links, .files, .music, .voice])
++        XCTAssertTrue(defaultAvailableSearchPanes(isForum: false, hasDownloads: true, hasPublicPosts: false, isLimited: false).contains(.downloads))
++    }
++
++    func testWithoutLimitsTheWholeAccountIsSearchedAndThePeriodStays() {
++        var conditions = Conditions(folder: self.project, chats: [self.anna], author: self.boris, period: self.period)
++        conditions.removeLimits()
++        XCTAssertEqual(conditions, Conditions(folder: nil, chats: nil, author: nil, period: self.period))
++        XCTAssertFalse(conditions.isLimited)
++    }
++
++    func testWordsFromElsewhereAreLookedForInTheWholeAccount() {
++        let inFolder = Conditions(folder: self.project, chats: nil, author: nil, period: nil)
++
++        // The artist tapped in the player.
++        var conditions = inFolder
++        conditions.searchRequested(filter: .music, query: "Paper Lanterns")
++        XCTAssertFalse(conditions.isLimited)
++
++        // The search field tapped in the folder.
++        conditions = inFolder
++        conditions.searchRequested(filter: .chats, query: nil)
++        XCTAssertEqual(conditions, inFolder)
++        conditions.searchRequested(filter: .chats, query: "")
++        XCTAssertEqual(conditions, inFolder)
++
++        conditions.searchRequested(filter: .downloads, query: nil)
++        XCTAssertFalse(conditions.isLimited)
++    }
++
++    // MARK: Names
++
++    func testSavedMessagesAreFoundOnlyWhereTheyAreSearched() {
++        func isFound(_ query: String, _ namedPeerIds: Set<EnginePeer.Id>?) -> Bool {
++            return chatListSearchFindsSavedMessages(query: query, title: "Избранное", accountPeerId: self.anna.id, lensScope: namedPeerIds.flatMap { ChatListSearchLensScope(peerIds: nil, namedPeerIds: $0, authorId: nil) })
++        }
++        XCTAssertFalse(isFound("Saved", [self.boris.id]))
++        XCTAssertFalse(isFound("избр", [self.boris.id]))
++        XCTAssertFalse(isFound("Saved", []))
++        XCTAssertTrue(isFound("Saved", [self.boris.id, self.anna.id]))
++        // Without a folder, as in Telegram: from the second letter, in both languages.
++        XCTAssertTrue(isFound("sa", nil))
++        XCTAssertTrue(isFound("Избр", nil))
++        XCTAssertFalse(isFound("s", nil))
++        XCTAssertFalse(isFound("anna", nil))
++    }
++
++    // MARK: Suggestions
++
++    func testASuggestedChatIsChosenWhenAPeriodIsSetAlready() {
++        var conditions = Conditions(folder: self.project, chats: nil, author: nil, period: self.period)
++        conditions.apply(suggestion: .peer(self.anna.id, false, "Anna Smith", "Anna"), folderPeerIds: [self.anna.id])
++        XCTAssertEqual(conditions, Conditions(folder: self.project, chats: [self.anna], author: nil, period: self.period))
++    }
++
++    func testASuggestedChatFromElsewhereLeavesTheFolder() {
++        var conditions = Conditions(folder: self.project, chats: nil, author: nil, period: nil)
++        conditions.apply(suggestion: .peer(self.boris.id, false, "Boris", "Boris"), folderPeerIds: [self.anna.id])
++        XCTAssertEqual(conditions, Conditions(folder: nil, chats: [self.boris], author: nil, period: nil))
++    }
++
++    func testASuggestedDateChangesOnlyThePeriod() {
++        var conditions = Conditions(folder: self.project, chats: [self.anna], author: nil, period: self.period)
++        conditions.apply(suggestion: .date(1, 2, "November 2026"), folderPeerIds: [])
++        XCTAssertEqual(conditions, Conditions(folder: self.project, chats: [self.anna], author: nil, period: Conditions.Period(minDate: 1, maxDate: 2, title: "November 2026", lastDays: nil)))
++    }
++
++    // MARK: The menu of chats
++
++    func testInAFolderAllChatsAreTickedAtFirstAndOneAlwaysStays() {
++        let recent = [self.anna, self.boris]
++        var conditions = Conditions(folder: self.project, chats: nil, author: nil, period: nil)
++        conditions.toggleChat(id: self.anna.id, extraChats: [], recentChats: recent)
++        XCTAssertEqual(conditions.chats, [self.boris])
++        conditions.toggleChat(id: self.boris.id, extraChats: [], recentChats: recent)
++        XCTAssertEqual(conditions.chats, [self.boris])
++        conditions.toggleChat(id: self.anna.id, extraChats: [], recentChats: recent)
++        XCTAssertNil(conditions.chats)
++    }
++
++    func testInTheWholeListNoChatIsTickedAtFirst() {
++        let recent = [self.anna, self.boris]
++        var conditions = Conditions(folder: nil, chats: nil, author: nil, period: nil)
++        conditions.toggleChat(id: self.anna.id, extraChats: [], recentChats: recent)
++        XCTAssertEqual(conditions.chats, [self.anna])
++        conditions.toggleChat(id: self.anna.id, extraChats: [], recentChats: recent)
++        XCTAssertNil(conditions.chats)
++    }
++
++    func testAChosenChatThatIsNotAmongTheRecentOnesIsKept() {
++        let recent = [self.anna, self.boris]
++        var conditions = Conditions(folder: self.project, chats: [self.old], author: nil, period: nil)
++        conditions.toggleChat(id: self.anna.id, extraChats: [self.old], recentChats: recent)
++        XCTAssertEqual(conditions.chats, [self.old, self.anna])
++        // All the recent ones and one more are not "all chats".
++        conditions.toggleChat(id: self.boris.id, extraChats: [self.old], recentChats: recent)
++        XCTAssertEqual(conditions.chats, [self.old, self.anna, self.boris])
++        conditions.toggleChat(id: self.old.id, extraChats: [self.old], recentChats: recent)
++        XCTAssertNil(conditions.chats)
++    }
++
++    // MARK: The folder of a saved search
++
++    private func saved(folderId: Int32?, folderTitle: String?) -> SavedSearchLens {
++        return SavedSearchLens(id: 1, name: "Mockups", query: "mockup", folderId: folderId, folderTitle: folderTitle, chats: nil, author: nil, lastDays: nil, type: nil)
++    }
++
++    func testASavedSearchKnowsWhatBecameOfItsFolder() {
++        let folders = [self.project, Conditions.Folder(id: 6, title: "Family")]
++        XCTAssertEqual(savedSearchLensFolderState(self.saved(folderId: nil, folderTitle: nil), folders: folders), .none)
++        XCTAssertEqual(savedSearchLensFolderState(self.saved(folderId: 5, folderTitle: "Project"), folders: folders), .found(self.project))
++        XCTAssertEqual(savedSearchLensFolderState(self.saved(folderId: 7, folderTitle: "Project"), folders: folders), .deleted)
++        XCTAssertEqual(savedSearchLensFolderState(self.saved(folderId: 5, folderTitle: "Work"), folders: folders), .renamed(self.project, previousTitle: "Work"))
++        // Saved before titles were kept.
++        XCTAssertEqual(savedSearchLensFolderState(self.saved(folderId: 5, folderTitle: nil), folders: folders), .found(self.project))
++    }
++
++    func testARenamedFolderIsTheSameSearchAndTheTitleSurvivesSaving() throws {
++        let lens = self.saved(folderId: 5, folderTitle: "Project")
++        XCTAssertTrue(lens.isSameSearch(as: lens.withUpdatedFolderTitle("Work")))
++        XCTAssertFalse(lens.isSameSearch(as: self.saved(folderId: 6, folderTitle: "Project")))
++
++        let settings = SearchLensSettings(saved: [lens])
++        XCTAssertEqual(try JSONDecoder().decode(SearchLensSettings.self, from: JSONEncoder().encode(settings)), settings)
++    }
++}
 diff --git a/submodules/TelegramCore/Sources/Account/Account.swift b/submodules/TelegramCore/Sources/Account/Account.swift
 index c3f81b5f..9e91e534 100644
 --- a/submodules/TelegramCore/Sources/Account/Account.swift
@@ -1921,10 +2298,10 @@ index 1072269c..6a2f0d14 100644
                  rustDisabledReason = networkLivenessDisabledReason()
 diff --git a/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemo.swift b/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemo.swift
 new file mode 100644
-index 00000000..2038694f
+index 00000000..d0e5be8c
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemo.swift
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,292 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -1990,10 +2367,29 @@ index 00000000..2038694f
 +    public struct File {
 +        public let name: String
 +        public let size: Int64
++        /// Set for a song, which is a minute of silence.
++        public let song: Song?
 +
 +        public init(name: String, size: Int64) {
 +            self.name = name
 +            self.size = size
++            self.song = nil
++        }
++
++        public init(song: Song) {
++            self.name = "\(song.performer) - \(song.title).wav"
++            self.size = Int64(OfflineDemo.silentMinute.count)
++            self.song = song
++        }
++    }
++
++    public struct Song {
++        public let title: String
++        public let performer: String
++
++        public init(title: String, performer: String) {
++            self.title = title
++            self.performer = performer
 +        }
 +    }
 +
@@ -2119,6 +2515,8 @@ index 00000000..2038694f
 +            let filters: [ChatListFilter] = seed.folders.map { folder in
 +                return .filter(id: folder.id, title: ChatFolderTitle(text: folder.title, entities: [], enableAnimations: false), emoticon: nil, data: ChatListFilterData(isShared: false, hasSharedLinks: false, categories: [], excludeMuted: false, excludeRead: false, excludeArchived: false, includePeers: ChatListFilterIncludePeers(peers: folder.peerIds, pinnedPeers: []), excludePeers: [], color: nil))
 +            }
++            // The music player waits for this list before it opens.
++            transaction.setPreferencesEntry(key: PreferencesKeys.savedMusicIds(), value: PreferencesEntry(SavedMusicIdsList(items: [])))
 +            // Stored as already in step with the server, so nothing waits to be uploaded.
 +            transaction.updatePreferencesEntry(key: PreferencesKeys.chatListFilters, { entry in
 +                var state = entry?.get(ChatListFiltersState.self) ?? ChatListFiltersState.default
@@ -2198,10 +2596,10 @@ index 00000000..2038694f
 +}
 diff --git a/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemoSearch.swift b/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemoSearch.swift
 new file mode 100644
-index 00000000..5eab0450
+index 00000000..2e45dc8d
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/OfflineDemo/OfflineDemoSearch.swift
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,148 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -2220,16 +2618,50 @@ index 00000000..5eab0450
 +
 +    static let silentPeerIds = Atomic<Set<PeerId>>(value: Set())
 +
++    /// No search is ever answered, as without a connection: `--offline-demo-no-network`. It is back once "Retry" is tapped.
++    private static let hasNoNetwork = Atomic<Bool>(value: CommandLine.arguments.contains("--offline-demo-no-network"))
++
++    /// The chat without an answer does not even refuse one, so that its time runs out: `--offline-demo-silent-chat`.
++    private static let silentChatRefuses = !CommandLine.arguments.contains("--offline-demo-silent-chat")
++
 +    /// "Retry" was tapped: every chat answers from now on.
 +    static func searchRetried() {
 +        let _ = self.silentPeerIds.swap(Set())
++        let _ = self.hasNoNetwork.swap(false)
 +    }
++
++    /// A WAV file: 8000 samples a second, 16 bits each, one channel.
++    static let silentMinute: Data = {
++        let sampleRate: UInt32 = 8000
++        let dataSize: UInt32 = sampleRate * 2 * 60
++        var result = Data()
++        func append<T: FixedWidthInteger>(_ value: T) {
++            withUnsafeBytes(of: value.littleEndian) { result.append(contentsOf: $0) }
++        }
++        result.append(contentsOf: "RIFF".utf8)
++        append(36 + dataSize)
++        result.append(contentsOf: "WAVEfmt ".utf8)
++        append(UInt32(16))
++        append(UInt16(1))
++        append(UInt16(1))
++        append(sampleRate)
++        append(sampleRate * 2)
++        append(UInt16(2))
++        append(UInt16(16))
++        result.append(contentsOf: "data".utf8)
++        append(dataSize)
++        result.append(Data(count: Int(dataSize)))
++        return result
++    }()
 +
 +    static func storeFile(_ file: File, mediaBox: MediaBox) -> TelegramMediaFile {
 +        let id = Int64.random(in: 1 ... Int64.max)
 +        let resource = LocalFileMediaResource(fileId: id, size: file.size, isSecretRelated: false)
 +        // Kept on the device as if downloaded, so the row offers no download.
-+        mediaBox.storeResourceData(resource.id, data: Data(count: Int(file.size)))
++        mediaBox.storeResourceData(resource.id, data: file.song != nil ? self.silentMinute : Data(count: Int(file.size)))
++        if let song = file.song {
++            return TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: id), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "audio/wav", size: file.size, attributes: [.FileName(fileName: file.name), .Audio(isVoice: false, duration: 60, title: song.title, performer: song.performer, waveform: nil)], alternativeRepresentations: [])
++        }
 +        let mimeType = file.name.hasSuffix(".pdf") ? "application/pdf" : "application/octet-stream"
 +        return TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: id), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: mimeType, size: file.size, attributes: [.FileName(fileName: file.name)], alternativeRepresentations: [])
 +    }
@@ -2250,6 +2682,10 @@ index 00000000..5eab0450
 +
 +    /// The messages the server would answer with, newest first, or nil if it does not answer.
 +    static func searchMessages(postbox: Postbox, location: SearchMessagesLocation, query: String) -> Signal<[Message]?, NoError> {
++        if self.hasNoNetwork.with({ $0 }) {
++            return .never()
++        }
++
 +        let peerId: PeerId?
 +        var fromId: PeerId?
 +        let tags: MessageTags?
@@ -2275,6 +2711,9 @@ index 00000000..5eab0450
 +        }
 +
 +        if let peerId, self.silentPeerIds.with({ $0.contains(peerId) }) {
++            if !self.silentChatRefuses {
++                return .never()
++            }
 +            return .single(nil)
 +            |> delay(0.7, queue: Queue.concurrentDefaultQueue())
 +        }
@@ -2368,10 +2807,10 @@ index d16a1001..2ad3875f 100644
                      } else {
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessagesInPeers.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessagesInPeers.swift
 new file mode 100644
-index 00000000..fb8681b0
+index 00000000..70c72db5
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessagesInPeers.swift
-@@ -0,0 +1,329 @@
+@@ -0,0 +1,463 @@
 +import Foundation
 +import Postbox
 +import SwiftSignalKit
@@ -2400,7 +2839,11 @@ index 00000000..fb8681b0
 +    }
 +
 +    /// The conditions, checked on this device too: a private chat's search and a secret chat's take no author.
-+    fileprivate func matches(_ message: Message) -> Bool {
++    func matches(_ message: Message) -> Bool {
++        // Read from the history, a secret chat's messages come with its service ones, such as a new timer.
++        if message.id.peerId.namespace == Namespaces.Peer.SecretChat, message.media.contains(where: { $0 is TelegramMediaAction }) {
++            return false
++        }
 +        if let fromId = self.fromId, message.author?.id != fromId {
 +            return false
 +        }
@@ -2509,14 +2952,20 @@ index 00000000..fb8681b0
 +    case failed
 +}
 +
-+private let searchMessagesInPeersTimeout: Double = 10.0
 +private let searchMessagesInPeersConcurrentRequests: Int = 4
 +/// How many more messages a request brings, if the chats have them: more than fill a screen, so that the list can be
 +/// scrolled to its end, which asks for the next ones.
 +private let searchMessagesInPeersMinAddedCount: Int = 20
 +
++private enum SearchMessagesInPeerAnswer {
++    case page(SearchMessagesResult, SearchMessagesState?)
++    /// The server answered with an error.
++    case refused
++    case timedOut
++}
++
 +/// Asks the chats in turn, a few at a time, then again those that hold back found messages, until the list has grown
-+/// enough or is complete. Emits after each answer; only the last state has `isSearching == false`.
++/// enough or is complete (`SearchInPeersRounds`). Emits after each answer; only the last state has `isSearching == false`.
 +private final class SearchMessagesInPeersLoader {
 +    private let queue: Queue
 +    private let account: Account
@@ -2527,8 +2976,10 @@ index 00000000..fb8681b0
 +    private let completed: () -> Void
 +
 +    private var state: SearchMessagesInPeersState
-+    private var waiting: [PeerId]
++    private var rounds: SearchInPeersRounds<PeerId>
 +    private var active: [PeerId: Disposable] = [:]
++    // Not the wall clock, which can be changed meanwhile.
++    private let startTime = ProcessInfo.processInfo.systemUptime
 +
 +    init(queue: Queue, account: Account, query: String, limit: Int32, state: SearchMessagesInPeersState, peerIds: [PeerId], update: @escaping (SearchMessagesInPeersState) -> Void, completed: @escaping () -> Void) {
 +        self.queue = queue
@@ -2537,7 +2988,7 @@ index 00000000..fb8681b0
 +        self.limit = limit
 +        self.targetCount = state.shownMessages.count + searchMessagesInPeersMinAddedCount
 +        self.state = state
-+        self.waiting = peerIds
++        self.rounds = SearchInPeersRounds(ids: peerIds, concurrentRequests: searchMessagesInPeersConcurrentRequests, answersOnDevice: { $0.namespace == Namespaces.Peer.SecretChat })
 +        self.update = update
 +        self.completed = completed
 +    }
@@ -2548,17 +2999,22 @@ index 00000000..fb8681b0
 +        }
 +    }
 +
-+    func next() {
-+        if self.waiting.isEmpty && self.active.isEmpty {
-+            self.completed()
-+            return
-+        }
-+        while self.active.count < searchMessagesInPeersConcurrentRequests, !self.waiting.isEmpty {
-+            let peerId = self.waiting.removeFirst()
++    func start() {
++        self.send(self.nextRequests())
++    }
++
++    private func nextRequests() -> [(id: PeerId, timeout: Double)] {
++        let (requests, givenUp) = self.rounds.nextRequests(elapsed: ProcessInfo.processInfo.systemUptime - self.startTime)
++        self.giveUp(givenUp)
++        return requests
++    }
++
++    private func send(_ requests: [(id: PeerId, timeout: Double)]) {
++        for (peerId, requestTimeout) in requests {
 +            let disposable = MetaDisposable()
 +            self.active[peerId] = disposable
-+            disposable.set((searchMessagesInPeer(account: self.account, scope: self.state.scope, peerId: peerId, query: self.query, state: self.state.entries[peerId]?.requestState, limit: self.limit)
-+            |> timeout(searchMessagesInPeersTimeout, queue: self.queue, alternate: .single(nil))
++            disposable.set((searchMessagesInPeer(account: self.account, scope: self.state.scope, peerId: peerId, query: self.query, state: self.state.entries[peerId]?.requestState, loadedCount: self.state.entries[peerId]?.loadedCount ?? 0, limit: self.limit)
++            |> timeout(requestTimeout, queue: self.queue, alternate: .single(.timedOut))
 +            |> take(1)
 +            |> deliverOn(self.queue)).startStrict(next: { [weak self] answer in
 +                self?.received(answer, peerId: peerId)
@@ -2566,11 +3022,19 @@ index 00000000..fb8681b0
 +        }
 +    }
 +
-+    private func received(_ answer: (SearchMessagesResult, SearchMessagesState)?, peerId: PeerId) {
++    /// The chats that have not answered by now are not waited for.
++    private func giveUp(_ peerIds: [PeerId]) {
++        for peerId in peerIds {
++            self.active.removeValue(forKey: peerId)?.dispose()
++            self.state.entries[peerId]?.status = .failed
++        }
++    }
++
++    private func received(_ answer: SearchMessagesInPeerAnswer, peerId: PeerId) {
 +        self.active.removeValue(forKey: peerId)?.dispose()
 +
 +        var entry = self.state.entries[peerId] ?? SearchMessagesInPeersState.Entry()
-+        if let (result, requestState) = answer {
++        if case let .page(result, requestState) = answer {
 +            // A page that brings nothing new ends the chat too, or it would be asked forever.
 +            entry.isCompleted = result.completed || (entry.hasAnswered && result.messages.count <= entry.loadedCount)
 +            entry.loadedCount = result.messages.count
@@ -2586,26 +3050,77 @@ index 00000000..fb8681b0
 +        }
 +        self.state.entries[peerId] = entry
 +
-+        if self.waiting.isEmpty && self.active.isEmpty {
++        let kind: SearchInPeersAnswer
++        if case .timedOut = answer {
++            kind = .timedOut
++        } else {
++            kind = peerId.namespace == Namespaces.Peer.SecretChat ? .device : .server
++        }
++        self.giveUp(self.rounds.received(kind, from: peerId))
++
++        var requests = self.nextRequests()
++        if self.rounds.isRoundOver {
 +            // Before the update: in between, the search would look finished.
-+            self.waiting = self.state.nextPeerIds(targetCount: self.targetCount, limit: searchMessagesInPeersConcurrentRequests)
-+            for peerId in self.waiting {
-+                self.state.entries[peerId]?.status = .pending
++            let peerIds = self.state.nextPeerIds(targetCount: self.targetCount, limit: searchMessagesInPeersConcurrentRequests)
++            if self.rounds.startNextRound(peerIds) {
++                for peerId in peerIds {
++                    self.state.entries[peerId]?.status = .pending
++                }
++                requests = self.nextRequests()
 +            }
 +        }
++        let isFinished = self.rounds.isRoundOver
 +        self.update(self.state)
-+        self.next()
++        if isFinished {
++            self.completed()
++        } else {
++            self.send(requests)
++        }
 +    }
 +}
 +
-+/// One chat's next page, or nil if the chat did not answer.
-+private func searchMessagesInPeer(account: Account, scope: SearchMessagesInPeersScope, peerId: PeerId, query: String, state: SearchMessagesState?, limit: Int32) -> Signal<(SearchMessagesResult, SearchMessagesState)?, NoError> {
++/// One chat's next page.
++private func searchMessagesInPeer(account: Account, scope: SearchMessagesInPeersScope, peerId: PeerId, query: String, state: SearchMessagesState?, loadedCount: Int, limit: Int32) -> Signal<SearchMessagesInPeerAnswer, NoError> {
++    if peerId.namespace == Namespaces.Peer.SecretChat && query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
++        return _internal_searchSecretChatWithoutWords(postbox: account.postbox, peerId: peerId, tags: scope.tags, limit: loadedCount + 500)
++        |> map { result -> SearchMessagesInPeerAnswer in
++            return .page(result, nil)
++        }
++    }
 +    let didFail = Atomic<Bool>(value: false)
 +    // A private chat has two authors, told apart on this device.
 +    let fromId = peerId.namespace == Namespaces.Peer.CloudUser ? nil : scope.fromId
 +    return _internal_searchMessages(account: account, location: .peer(peerId: peerId, fromId: fromId, tags: scope.tags, reactions: nil, threadId: nil, minDate: scope.minDate, maxDate: scope.maxDate), query: query, state: state, centerId: nil, limit: limit, didFail: didFail)
-+    |> map { result, state -> (SearchMessagesResult, SearchMessagesState)? in
-+        return didFail.with({ $0 }) ? nil : (result, state)
++    |> map { result, state -> SearchMessagesInPeerAnswer in
++        return didFail.with({ $0 }) ? .refused : .page(result, state)
++    }
++}
++
++/// A secret chat's newest messages with `tags`. The usual search of a secret chat looks up words in this device's text
++/// index, and without any finds nothing: "From Anna" or the files tab with an empty field would miss its messages.
++func _internal_searchSecretChatWithoutWords(postbox: Postbox, peerId: PeerId, tags: MessageTags?, limit: Int) -> Signal<SearchMessagesResult, NoError> {
++    return postbox.transaction { transaction -> SearchMessagesResult in
++        var messages: [Message] = []
++        for namespace in [Namespaces.Message.Local, Namespaces.Message.SecretIncoming] {
++            if let tags {
++                transaction.scanMessages(peerId: peerId, namespace: namespace, tag: tags, { message in
++                    messages.append(message)
++                    return true
++                })
++            } else {
++                transaction.scanTopMessages(peerId: peerId, namespace: namespace, limit: limit, { message in
++                    messages.append(message)
++                    return true
++                })
++            }
++        }
++        messages.sort(by: { $0.index > $1.index })
++        let page = Array(messages.prefix(limit))
++        var readStates: [PeerId: CombinedPeerReadState] = [:]
++        if let readState = transaction.getCombinedPeerReadState(peerId) {
++            readStates[peerId] = readState
++        }
++        return SearchMessagesResult(messages: page, readStates: readStates, threadInfo: [:], totalCount: Int32(page.count), completed: messages.count < limit)
 +    }
 +}
 +
@@ -2643,7 +3158,7 @@ index 00000000..fb8681b0
 +            })
 +        })
 +        loader.with { loader in
-+            loader.next()
++            loader.start()
 +        }
 +        return ActionDisposable {
 +            // Releases the loader, and with it the requests still running.
@@ -2654,28 +3169,86 @@ index 00000000..fb8681b0
 +
 +/// The chats a search over a folder covers, and who writes in them.
 +public struct EngineSearchScopeChats: Equatable {
-+    /// Most recent first, at most the requested number.
++    /// The chats to search: the folder's pinned ones, then the most recent; at most the requested number.
 +    public let peers: [EnginePeer]
-+    /// How many chats the folder has in all.
++    /// How many chats can be searched in all.
 +    public let totalCount: Int
++    /// Everything the folder has, communities included: what a search by name can find in it.
++    public let allPeerIds: Set<EnginePeer.Id>
 +    /// The people who wrote the chats' last messages stored on this device, most messages first.
 +    public let authors: [EnginePeer]
++    /// The people the secret chats of `peers` are with: a secret chat has no name of its own.
++    public let secretChatUsers: [EnginePeer.Id: EnginePeer]
++
++    public static let empty = EngineSearchScopeChats(peers: [], totalCount: 0, allPeerIds: Set(), authors: [], secretChatUsers: [:])
++}
++
++/// The folder's chats as its list shows them, the pinned ones and then the most recent, or the main list's without a
++/// predicate.
++private func searchScopeListedPeers(transaction: Transaction, predicate: ChatListFilterPredicate?) -> [Peer] {
++    guard let predicate else {
++        return transaction.getChatListPeers(groupId: .root, filterPredicate: nil, additionalFilter: nil)
++    }
++    var result: [Peer] = []
++    var addedIds = Set<PeerId>()
++    // A pinned chat is in the folder wherever it is, the archive included, even if the folder leaves the archive out.
++    for peerId in predicate.pinnedPeerIds {
++        if transaction.getPeerChatListIndex(peerId) != nil, let peer = transaction.getPeer(peerId), addedIds.insert(peerId).inserted {
++            result.append(peer)
++        }
++    }
++    // Each list comes by itself, with the chats pinned in it first: neither matters in the folder.
++    var recentPeers: [(peer: Peer, index: MessageIndex)] = []
++    for groupId in [PeerGroupId.root] + predicate.includeAdditionalPeerGroupIds {
++        for peer in transaction.getChatListPeers(groupId: groupId, filterPredicate: predicate, additionalFilter: nil) {
++            if addedIds.insert(peer.id).inserted {
++                recentPeers.append((peer, transaction.getPeerChatListIndex(peer.id)?.1.messageIndex ?? MessageIndex.absoluteLowerBound()))
++            }
++        }
++    }
++    recentPeers.sort(by: { $0.index > $1.index })
++    return result + recentPeers.map(\.peer)
++}
++
++/// A community shown as one chat has no messages of its own: its chats the user is in take its place. One whose chats
++/// this device does not know yet stays, and the search says that it did not respond.
++private func searchScopeExpandingCommunities(transaction: Transaction, peers: [Peer], excludedPeerIds: Set<PeerId>) -> [Peer] {
++    var addedIds = Set(peers.map(\.id))
++    var result: [Peer] = []
++    for peer in peers {
++        guard peer is TelegramCommunity, let linkedPeers = (transaction.getPeerCachedData(peerId: peer.id) as? CachedCommunityData)?.linkedPeers, !linkedPeers.isEmpty else {
++            result.append(peer)
++            continue
++        }
++        for linkedPeer in linkedPeers {
++            if excludedPeerIds.contains(linkedPeer.peerId) || addedIds.contains(linkedPeer.peerId) {
++                continue
++            }
++            if let channel = transaction.getPeer(linkedPeer.peerId) as? TelegramChannel, case .member = channel.participationStatus {
++                addedIds.insert(channel.id)
++                result.append(channel)
++            }
++        }
++    }
++    return result
 +}
 +
 +func _internal_searchScopeChats(postbox: Postbox, accountPeerId: PeerId, predicate: ChatListFilterPredicate?, limit: Int) -> Signal<EngineSearchScopeChats, NoError> {
 +    return postbox.transaction { transaction -> EngineSearchScopeChats in
-+        var peers = transaction.getChatListPeers(groupId: .root, filterPredicate: predicate, additionalFilter: nil)
-+        if let predicate {
-+            for groupId in predicate.includeAdditionalPeerGroupIds {
-+                peers.append(contentsOf: transaction.getChatListPeers(groupId: groupId, filterPredicate: predicate, additionalFilter: nil))
-+            }
-+        }
++        let listedPeers = searchScopeListedPeers(transaction: transaction, predicate: predicate)
++        let peers = searchScopeExpandingCommunities(transaction: transaction, peers: listedPeers, excludedPeerIds: predicate?.excludePeerIds ?? Set())
 +        let shownPeers = Array(peers.prefix(limit))
 +
 +        var messageCounts: [PeerId: Int] = [:]
 +        var authors: [PeerId: Peer] = [:]
++        var secretChatUsers: [EnginePeer.Id: EnginePeer] = [:]
 +        for peer in shownPeers {
-+            if let user = peer as? TelegramUser, user.botInfo == nil, user.id != accountPeerId {
++            var person = peer as? TelegramUser
++            if let secretChat = peer as? TelegramSecretChat {
++                person = transaction.getPeer(secretChat.regularPeerId) as? TelegramUser
++                secretChatUsers[secretChat.id] = person.map { EnginePeer($0) }
++            }
++            if let user = person, user.botInfo == nil, user.id != accountPeerId {
 +                authors[user.id] = user
 +                messageCounts[user.id, default: 0] += 1
 +            }
@@ -2698,15 +3271,15 @@ index 00000000..fb8681b0
 +            }
 +            return lhs.id < rhs.id
 +        })
-+        return EngineSearchScopeChats(peers: shownPeers.map(EnginePeer.init), totalCount: peers.count, authors: sortedAuthors.prefix(12).map(EnginePeer.init))
++        return EngineSearchScopeChats(peers: shownPeers.map(EnginePeer.init), totalCount: peers.count, allPeerIds: Set(listedPeers.map(\.id)).union(peers.map(\.id)), authors: sortedAuthors.prefix(12).map(EnginePeer.init), secretChatUsers: secretChatUsers)
 +    }
 +}
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessagesInPeersMerge.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessagesInPeersMerge.swift
 new file mode 100644
-index 00000000..7cf57448
+index 00000000..7fcdcbec
 --- /dev/null
 +++ b/submodules/TelegramCore/Sources/TelegramEngine/Messages/SearchMessagesInPeersMerge.swift
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,165 @@
 +import Foundation
 +
 +/// One chat's part of a search over several chats: how far down its answers reach.
@@ -2767,6 +3340,111 @@ index 00000000..7cf57448
 +    }
 +    return result
 +}
++
++/// How long a chat's answer is waited for.
++private let searchInPeersAnswerTimeout: Double = 10.0
++/// How long the first answers of all the chats are waited for together.
++private let searchInPeersFirstRoundTimeout: Double = 30.0
++
++/// How long to wait for the answer of a chat asked `elapsed` seconds after the search began, or nil if it is too late to
++/// ask it. Only the first round is limited as a whole: later ones ask chats that do answer, and a rare author in a long
++/// chat can take many of them.
++func searchInPeersRequestTimeout(elapsed: Double, isFirstRound: Bool) -> Double? {
++    guard isFirstRound else {
++        return searchInPeersAnswerTimeout
++    }
++    let remaining = searchInPeersFirstRoundTimeout - elapsed
++    return remaining > 0.0 ? min(searchInPeersAnswerTimeout, remaining) : nil
++}
++
++/// How a request to a chat ended.
++enum SearchInPeersAnswer {
++    /// The server answered, be it with an error: there is a connection.
++    case server
++    /// A secret chat's messages, found on this device.
++    case device
++    case timedOut
++}
++
++/// Which chats a search asks and when, and which it stops waiting for. The first round asks every chat once, a few at a
++/// time; each later one asks the chats that hold back found messages (`searchInPeersNextToAsk`).
++///
++/// A chat that stays silent is given up alone: the others go on. All that are left in a round are given up together only
++/// if nobody has answered in it, as without a connection, or they would be asked one after another, each for its own ten
++/// seconds. After two such rounds in a row the search ends.
++struct SearchInPeersRounds<Id: Hashable> {
++    private let concurrentRequests: Int
++    private var waiting: [Id]
++    private var active: [Id] = []
++    private var isFirstRound = true
++    private var hasServerAnswer = false
++    private var hasTimeout = false
++    private var silentRoundCount = 0
++
++    /// The chats that `answersOnDevice`, secret ones, come first: they answer at once and without a connection, and must not
++    /// be given up with the others.
++    init(ids: [Id], concurrentRequests: Int, answersOnDevice: (Id) -> Bool) {
++        self.waiting = ids.filter(answersOnDevice) + ids.filter({ !answersOnDevice($0) })
++        self.concurrentRequests = concurrentRequests
++    }
++
++    var isRoundOver: Bool {
++        return self.waiting.isEmpty && self.active.isEmpty
++    }
++
++    /// The chats to ask now, `elapsed` seconds after the search began, and those it is too late to ask.
++    mutating func nextRequests(elapsed: Double) -> (requests: [(id: Id, timeout: Double)], givenUp: [Id]) {
++        var requests: [(id: Id, timeout: Double)] = []
++        while self.active.count < self.concurrentRequests, !self.waiting.isEmpty {
++            guard let timeout = searchInPeersRequestTimeout(elapsed: elapsed, isFirstRound: self.isFirstRound) else {
++                let givenUp = self.waiting
++                self.waiting = []
++                return (requests, givenUp)
++            }
++            let id = self.waiting.removeFirst()
++            self.active.append(id)
++            requests.append((id, timeout))
++        }
++        return (requests, [])
++    }
++
++    /// Returns the other chats that are not waited for any longer.
++    mutating func received(_ answer: SearchInPeersAnswer, from id: Id) -> [Id] {
++        self.active.removeAll(where: { $0 == id })
++        switch answer {
++        case .server:
++            self.hasServerAnswer = true
++        case .device:
++            break
++        case .timedOut:
++            self.hasTimeout = true
++            if !self.hasServerAnswer {
++                let givenUp = self.active + self.waiting
++                self.active = []
++                self.waiting = []
++                return givenUp
++            }
++        }
++        return []
++    }
++
++    /// Goes on with `ids` once a round is over. False if the search ends here.
++    mutating func startNextRound(_ ids: [Id]) -> Bool {
++        if self.hasServerAnswer {
++            self.silentRoundCount = 0
++        } else if self.hasTimeout {
++            self.silentRoundCount += 1
++        }
++        if ids.isEmpty || self.silentRoundCount >= 2 {
++            return false
++        }
++        self.waiting = ids
++        self.isFirstRound = false
++        self.hasServerAnswer = false
++        self.hasTimeout = false
++        return true
++    }
++}
 diff --git a/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift b/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
 index 7feca917..489a91de 100644
 --- a/submodules/TelegramCore/Sources/TelegramEngine/Messages/TelegramEngineMessages.swift
@@ -2818,10 +3496,10 @@ index 02a953a2..5d433e25 100644
      case .channels:
 diff --git a/submodules/TelegramCore/Tests/SearchMessagesInPeersMergeTests.swift b/submodules/TelegramCore/Tests/SearchMessagesInPeersMergeTests.swift
 new file mode 100644
-index 00000000..eb5cee58
+index 00000000..211065e6
 --- /dev/null
 +++ b/submodules/TelegramCore/Tests/SearchMessagesInPeersMergeTests.swift
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,228 @@
 +import XCTest
 +@testable import TelegramCore
 +
@@ -2865,6 +3543,16 @@ index 00000000..eb5cee58
 +        XCTAssertEqual(searchInPeersNextToAsk(parts, shownCount: 0, targetCount: 20, limit: 3), [4, 1, 3])
 +        XCTAssertEqual(searchInPeersNextToAsk(parts, shownCount: 20, targetCount: 20, limit: 3), [])
 +        XCTAssertEqual(searchInPeersNextToAsk([part(50, hasMore: false)], shownCount: 0, targetCount: 20, limit: 3), [])
++    }
++
++    // MARK: How long answers are waited for
++
++    func testAChatIsWaitedForTenSecondsAndTheFirstRoundForThirty() {
++        XCTAssertEqual(searchInPeersRequestTimeout(elapsed: 0, isFirstRound: true), 10)
++        XCTAssertEqual(searchInPeersRequestTimeout(elapsed: 26, isFirstRound: true), 4)
++        XCTAssertNil(searchInPeersRequestTimeout(elapsed: 30, isFirstRound: true))
++        // A rare author in a long chat takes many requests, all of them answered.
++        XCTAssertEqual(searchInPeersRequestTimeout(elapsed: 300, isFirstRound: false), 10)
 +    }
 +
 +    /// A chat as the server answers for it: its messages newest first, a page at a time. `isFound` is what this device
@@ -2921,9 +3609,342 @@ index 00000000..eb5cee58
 +        XCTAssertGreaterThanOrEqual(result.shown.count, 20)
 +        XCTAssertEqual(result.shown, Array((0 ..< 2000).reversed().prefix(result.shown.count)))
 +    }
++
++    // MARK: Chats that do not answer
++
++    /// A chat in time: `answersIn` is how long it takes with each page, nil if it stays silent, and `until` when it falls
++    /// silent.
++    private struct TimedChat {
++        var chat: Chat
++        var answersIn: Double?
++        var until: Double = .infinity
++        var isOnDevice = false
++    }
++
++    /// `SearchMessagesInPeersLoader` with its rounds, in made-up time. `asked` is a retry of some of the chats, the others
++    /// having answered with one page before.
++    private func search(_ chats: [TimedChat], asked: [Int]? = nil, pageSize: Int = 50, targetCount: Int = 20) -> (shown: [Int], failed: [Int], time: Double) {
++        var loaded = chats.map { _ in 0 }
++        if let asked {
++            for i in chats.indices where !asked.contains(i) {
++                loaded[i] = min(chats[i].chat.dates.count, pageSize)
++            }
++        }
++        var failed = Set<Int>()
++        var time = 0.0
++        var events: [(time: Double, id: Int, answer: SearchInPeersAnswer)] = []
++        func parts() -> [SearchInPeersPart<Int>] {
++            return chats.indices.map { i in
++                return part(loaded[i] == 0 ? nil : chats[i].chat.dates[loaded[i] - 1], hasMore: !failed.contains(i) && loaded[i] < chats[i].chat.dates.count)
++            }
++        }
++        func shown() -> [Int] {
++            let messages = chats.indices.flatMap { i in chats[i].chat.dates.prefix(loaded[i]).filter(chats[i].chat.isFound) }
++            let shownDownTo = searchInPeersShownDownTo(parts()) ?? Int.min
++            return messages.filter({ $0 >= shownDownTo }).sorted(by: >)
++        }
++        var rounds = SearchInPeersRounds(ids: asked ?? Array(chats.indices), concurrentRequests: 4, answersOnDevice: { chats[$0].isOnDevice })
++        func ask() {
++            let (requests, givenUp) = rounds.nextRequests(elapsed: time)
++            failed.formUnion(givenUp)
++            for (id, timeout) in requests {
++                if let answersIn = chats[id].answersIn, answersIn < timeout, time + answersIn < chats[id].until {
++                    events.append((time + answersIn, id, chats[id].isOnDevice ? .device : .server))
++                } else {
++                    events.append((time + timeout, id, .timedOut))
++                }
++            }
++        }
++        ask()
++        while let index = events.indices.min(by: { events[$0].time < events[$1].time }) {
++            let event = events.remove(at: index)
++            time = event.time
++            if case .timedOut = event.answer {
++                failed.insert(event.id)
++            } else {
++                failed.remove(event.id)
++                loaded[event.id] = min(chats[event.id].chat.dates.count, loaded[event.id] + pageSize)
++            }
++            let givenUp = rounds.received(event.answer, from: event.id)
++            failed.formUnion(givenUp)
++            events.removeAll(where: { givenUp.contains($0.id) })
++            ask()
++            if rounds.isRoundOver, rounds.startNextRound(searchInPeersNextToAsk(parts(), shownCount: shown().count, targetCount: targetCount, limit: 4)) {
++                ask()
++            }
++        }
++        XCTAssertTrue(rounds.isRoundOver)
++        return (shown(), failed.sorted(), time)
++    }
++
++    private let busyPrivateChat = Chat(dates: Array((1000 ..< 1120).reversed()), isFound: { _ in false })
++    private let group = Chat(dates: [30, 20, 10], isFound: { _ in true })
++
++    /// "From Me" with one chat that stays silent: the others have answered long before it runs out of time, and still go
++    /// on to the group's messages, held back by the private chat.
++    func testASilentChatDoesNotStopTheOthers() {
++        let result = search([TimedChat(chat: busyPrivateChat, answersIn: 0.3), TimedChat(chat: group, answersIn: 0.3), TimedChat(chat: group, answersIn: nil)])
++        XCTAssertEqual(result.shown, [30, 20, 10])
++        XCTAssertEqual(result.failed, [2])
++        XCTAssertEqual(result.time, 10.6, accuracy: 0.01)
++    }
++
++    func testARetryOfASilentChatGoesOnWithTheOthers() {
++        let result = search([TimedChat(chat: busyPrivateChat, answersIn: 0.3), TimedChat(chat: group, answersIn: 0.3), TimedChat(chat: group, answersIn: nil)], asked: [2])
++        XCTAssertEqual(result.shown, [30, 20, 10])
++        XCTAssertEqual(result.failed, [2])
++    }
++
++    func testWithoutAConnectionTheSearchEndsAfterTenSeconds() {
++        let result = search(Array(repeating: TimedChat(chat: group, answersIn: nil), count: 50))
++        XCTAssertEqual(result.failed.count, 50)
++        XCTAssertEqual(result.time, 10, accuracy: 0.01)
++    }
++
++    /// A folder's secret chats are searched on this device, however far down the folder they are.
++    func testWithoutAConnectionTheSecretChatsAreStillSearched() {
++        var chats = Array(repeating: TimedChat(chat: group, answersIn: nil), count: 6)
++        chats.append(TimedChat(chat: Chat(dates: [7, 6, 5], isFound: { _ in true }), answersIn: 0.05, isOnDevice: true))
++        let result = search(chats)
++        XCTAssertEqual(result.shown, [7, 6, 5])
++        XCTAssertEqual(result.failed, Array(0 ..< 6))
++        XCTAssertLessThan(result.time, 10.1)
++    }
++
++    /// Fifty chats that take almost three seconds each: those not reached in time are given up, and the others go on.
++    func testTheChatsNotReachedInThirtySecondsAreGivenUp() {
++        var chats = Array(repeating: TimedChat(chat: Chat(dates: [5], isFound: { _ in false }), answersIn: 2.9), count: 48)
++        chats.insert(TimedChat(chat: group, answersIn: 2.9), at: 0)
++        chats.insert(TimedChat(chat: busyPrivateChat, answersIn: 2.9), at: 0)
++        let result = search(chats)
++        XCTAssertEqual(result.failed, Array(40 ..< 50))
++        XCTAssertEqual(result.shown, [30, 20, 10])
++        XCTAssertGreaterThan(result.time, 30)
++    }
++
++    func testAConnectionLostMidwayEndsTheSearchAfterTwoSilentRounds() {
++        let result = search(Array(repeating: TimedChat(chat: busyPrivateChat, answersIn: 0.3, until: 2), count: 20))
++        XCTAssertEqual(result.failed.count, 8)
++        XCTAssertLessThan(result.time, 25)
++    }
++}
+diff --git a/submodules/TelegramCore/Tests/SearchMessagesInPeersScopeTests.swift b/submodules/TelegramCore/Tests/SearchMessagesInPeersScopeTests.swift
+new file mode 100644
+index 00000000..976d3e21
+--- /dev/null
++++ b/submodules/TelegramCore/Tests/SearchMessagesInPeersScopeTests.swift
+@@ -0,0 +1,209 @@
++import XCTest
++import Postbox
++import SwiftSignalKit
++@testable import TelegramCore
++
++/// Which chats a search in a folder covers, and what a secret chat answers with, over a real database.
++final class SearchMessagesInPeersScopeTests: XCTestCase {
++    private let anna = StateSyncFixture.userPeerId(1)
++    private let boris = StateSyncFixture.userPeerId(2)
++    private let news = StateSyncFixture.channelPeerId(10)
++    private let design = StateSyncFixture.channelPeerId(11)
++    private let print = StateSyncFixture.channelPeerId(12)
++    private let left = StateSyncFixture.channelPeerId(13)
++    private let community = StateSyncFixture.channelPeerId(100)
++    private let secretChat = PeerId(namespace: Namespaces.Peer.SecretChat, id: PeerId.Id._internalFromInt64Value(500))
++
++    private var fixture: StateSyncFixture!
++
++    override func setUpWithError() throws {
++        try super.setUpWithError()
++        self.fixture = try StateSyncFixture(name: "search-scope")
++    }
++
++    override func tearDown() {
++        let _ = self.fixture?.close()
++        self.fixture = nil
++        super.tearDown()
++    }
++
++    private func addChat(_ peer: Peer, groupId: PeerGroupId = .root, timestamp: Int32) {
++        self.fixture.seedPeers([peer])
++        self.fixture.seedChat(peerId: peer.id, groupId: groupId)
++        self.fixture.storeMessage(peerId: peer.id, id: 1, timestamp: timestamp, authorId: peer.id, text: "Hello")
++    }
++
++    private func addChannel(_ id: PeerId, title: String, participationStatus: TelegramChannelParticipationStatus = .member, isListed: Bool = true, timestamp: Int32 = 100) {
++        let channel = StateSyncFixture.makeChannel(id: id, accessHash: 1, title: title, participationStatus: participationStatus, isBroadcast: false)
++        if isListed {
++            self.addChat(channel, timestamp: timestamp)
++        } else {
++            self.fixture.seedPeers([channel])
++        }
++    }
++
++    private func addCommunity(linkedPeerIds: [PeerId]?) {
++        self.addChat(TelegramCommunity(id: self.community, accessHash: nil, title: "Community", photo: [], creationDate: 0, participationStatus: .member, flags: [], collapsedInDialogs: true, adminRights: nil, defaultBannedRights: nil), timestamp: 300)
++        if let linkedPeerIds {
++            let communityId = self.community
++            self.fixture.transaction { transaction -> Void in
++                transaction.updatePeerCachedData(peerIds: Set([communityId]), update: { _, _ in
++                    return CachedCommunityData(about: nil, photo: nil, linkedPeers: linkedPeerIds.map { CachedCommunityData.CommunityLinkedPeer(peerId: $0, visible: true) }, adminsCount: nil, pendingRequests: nil, peerStatusSettings: nil)
++                })
++            }
++        }
++    }
++
++    /// A folder of chosen chats.
++    private func folder(include: Set<PeerId> = [], exclude: Set<PeerId> = [], pinned: [PeerId] = [], withArchive: Bool = false) -> ChatListFilterPredicate {
++        return ChatListFilterPredicate(includePeerIds: include, excludePeerIds: exclude, pinnedPeerIds: pinned, messageCounterKind: nil, includeAdditionalPeerGroupIds: withArchive ? [Namespaces.PeerGroup.archive] : [], include: { _, _, _, _, _ in false })
++    }
++
++    private func scope(_ predicate: ChatListFilterPredicate?, limit: Int = 50) throws -> EngineSearchScopeChats {
++        return try XCTUnwrap(self.fixture.wait(_internal_searchScopeChats(postbox: self.fixture.postbox, accountPeerId: StateSyncFixture.accountPeerId, predicate: predicate, limit: limit)))
++    }
++
++    // MARK: Pinned chats
++
++    func testAPinnedArchivedChatIsSearchedThoughTheFolderLeavesTheArchiveOut() throws {
++        self.addChat(StateSyncFixture.makeUser(id: self.anna, firstName: "Anna"), timestamp: 200)
++        self.addChat(StateSyncFixture.makeUser(id: self.boris, firstName: "Boris"), groupId: Namespaces.PeerGroup.archive, timestamp: 100)
++
++        XCTAssertEqual(try self.scope(self.folder(include: [self.anna], pinned: [self.boris])).peers.map(\.id), [self.boris, self.anna])
++        // Not pinned, it is not in the folder.
++        XCTAssertEqual(try self.scope(self.folder(include: [self.anna, self.boris])).peers.map(\.id), [self.anna])
++    }
++
++    func testAPinnedChatIsCountedOnce() throws {
++        self.addChat(StateSyncFixture.makeUser(id: self.anna, firstName: "Anna"), timestamp: 200)
++        self.addChat(StateSyncFixture.makeUser(id: self.boris, firstName: "Boris"), groupId: Namespaces.PeerGroup.archive, timestamp: 100)
++
++        let chats = try self.scope(self.folder(include: [self.anna, self.boris], pinned: [self.anna, self.boris], withArchive: true))
++        XCTAssertEqual(chats.peers.map(\.id), [self.anna, self.boris])
++        XCTAssertEqual(chats.totalCount, 2)
++    }
++
++    // MARK: The order
++
++    func testArchivedChatsTakeTheirPlaceByDate() throws {
++        self.addChat(StateSyncFixture.makeUser(id: self.anna, firstName: "Anna"), timestamp: 100)
++        self.addChat(StateSyncFixture.makeUser(id: self.boris, firstName: "Boris"), groupId: Namespaces.PeerGroup.archive, timestamp: 300)
++        self.addChannel(self.news, title: "News", timestamp: 200)
++
++        let folder = self.folder(include: [self.anna, self.boris, self.news], withArchive: true)
++        XCTAssertEqual(try self.scope(folder).peers.map(\.id), [self.boris, self.news, self.anna])
++        // The most recent ones are searched, wherever they are.
++        XCTAssertEqual(try self.scope(folder, limit: 1).peers.map(\.id), [self.boris])
++        XCTAssertEqual(try self.scope(self.folder(include: [self.anna, self.boris, self.news], pinned: [self.anna], withArchive: true)).peers.map(\.id), [self.anna, self.boris, self.news])
++    }
++
++    func testAChatPinnedOnlyInTheMainListHasNoAdvantageInAFolder() throws {
++        self.addChat(StateSyncFixture.makeUser(id: self.anna, firstName: "Anna"), timestamp: 100)
++        self.addChat(StateSyncFixture.makeUser(id: self.boris, firstName: "Boris"), timestamp: 200)
++        let anna = self.anna
++        self.fixture.transaction { transaction -> Void in
++            transaction.updatePeerChatListInclusion(anna, inclusion: .ifHasMessagesOrOneOf(groupId: .root, pinningIndex: 0, minTimestamp: nil))
++        }
++        XCTAssertEqual(try self.scope(self.folder(include: [self.anna, self.boris])).peers.map(\.id), [self.boris, self.anna])
++        XCTAssertEqual(try self.scope(nil).peers.map(\.id), [self.anna, self.boris])
++    }
++
++    // MARK: Communities
++
++    func testACommunityIsReplacedByItsChatsTheUserIsIn() throws {
++        self.addChannel(self.news, title: "News")
++        self.addChannel(self.design, title: "Design", isListed: false)
++        self.addChannel(self.print, title: "Print", isListed: false)
++        self.addChannel(self.left, title: "Left", participationStatus: .left, isListed: false)
++        self.addCommunity(linkedPeerIds: [self.news, self.design, self.print, self.left])
++
++        let chats = try self.scope(self.folder(include: [self.community, self.news], exclude: [self.print]))
++        // "News" is in the folder by itself too, and "Print" is excluded from it.
++        XCTAssertEqual(Set(chats.peers.map(\.id)), Set([self.design, self.news]))
++        XCTAssertEqual(chats.peers.count, 2)
++        XCTAssertEqual(chats.totalCount, 2)
++        // By name the community itself is found as well.
++        XCTAssertEqual(chats.allPeerIds, Set([self.community, self.design, self.news]))
++    }
++
++    func testACommunityWhoseChatsAreUnknownIsNotDropped() throws {
++        self.addCommunity(linkedPeerIds: nil)
++        XCTAssertEqual(try self.scope(self.folder(include: [self.community])).peers.map(\.id), [self.community])
++    }
++
++    // MARK: More chats than are searched
++
++    func testChatsBeyondTheLimitAreStillFoundByName() throws {
++        self.addChat(StateSyncFixture.makeUser(id: self.anna, firstName: "Anna"), timestamp: 200)
++        self.addChat(StateSyncFixture.makeUser(id: self.boris, firstName: "Boris"), timestamp: 100)
++
++        let chats = try self.scope(self.folder(include: [self.anna, self.boris]), limit: 1)
++        XCTAssertEqual(chats.peers.map(\.id), [self.anna])
++        XCTAssertEqual(chats.totalCount, 2)
++        XCTAssertEqual(chats.allPeerIds, Set([self.anna, self.boris]))
++    }
++
++    // MARK: Secret chats
++
++    private func addSecretChat() {
++        self.fixture.seedPeers([StateSyncFixture.makeUser(id: self.anna, firstName: "Anna")])
++        let peer = TelegramSecretChat(id: self.secretChat, creationDate: 1, regularPeerId: self.anna, accessHash: 1, role: .creator, embeddedState: .active, messageAutoremoveTimeout: nil)
++        self.fixture.seedPeers([peer])
++        self.fixture.seedChat(peerId: self.secretChat)
++        let secretChat = self.secretChat
++        let anna = self.anna
++        self.fixture.transaction { transaction -> Void in
++            func message(_ namespace: MessageId.Namespace, _ id: Int32, timestamp: Int32, authorId: PeerId, text: String, tags: MessageTags = []) -> StoreMessage {
++                return StoreMessage(id: MessageId(peerId: secretChat, namespace: namespace, id: id), customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil, timestamp: timestamp, flags: authorId == anna ? [.Incoming] : [], tags: tags, globalTags: [], localTags: [], forwardInfo: nil, authorId: authorId, text: text, attributes: [], media: [])
++            }
++            let _ = transaction.addMessages([
++                message(Namespaces.Message.SecretIncoming, 1, timestamp: 10, authorId: anna, text: "first"),
++                message(Namespaces.Message.Local, 1, timestamp: 20, authorId: StateSyncFixture.accountPeerId, text: "second"),
++                message(Namespaces.Message.SecretIncoming, 2, timestamp: 30, authorId: anna, text: "third", tags: .file)
++            ], location: .Random)
++        }
++    }
++
++    private func secretMessages(tags: MessageTags?, limit: Int) throws -> SearchMessagesResult {
++        return try XCTUnwrap(self.fixture.wait(_internal_searchSecretChatWithoutWords(postbox: self.fixture.postbox, peerId: self.secretChat, tags: tags, limit: limit)))
++    }
++
++    func testASecretChatAnswersWithoutWords() throws {
++        self.addSecretChat()
++
++        let all = try self.secretMessages(tags: nil, limit: 100)
++        XCTAssertEqual(all.messages.map(\.text), ["third", "second", "first"])
++        XCTAssertTrue(all.completed)
++        XCTAssertEqual(try self.secretMessages(tags: .file, limit: 100).messages.map(\.text), ["third"])
++    }
++
++    func testASecretChatsServiceMessagesAreNotFound() throws {
++        self.addSecretChat()
++        let secretChat = self.secretChat
++        let anna = self.anna
++        self.fixture.transaction { transaction -> Void in
++            let _ = transaction.addMessages([StoreMessage(id: MessageId(peerId: secretChat, namespace: Namespaces.Message.SecretIncoming, id: 3), customStableId: nil, globallyUniqueId: nil, groupingKey: nil, threadId: nil, timestamp: 40, flags: [.Incoming], tags: [], globalTags: [], localTags: [], forwardInfo: nil, authorId: anna, text: "", attributes: [], media: [TelegramMediaAction(action: .messageAutoremoveTimeoutUpdated(period: 60, autoSettingSource: nil))])], location: .Random)
++        }
++        let messages = try self.secretMessages(tags: nil, limit: 100).messages
++        XCTAssertEqual(messages.count, 4)
++        let scope = SearchMessagesInPeersScope(peerIds: [self.secretChat], fromId: self.anna, tags: nil, minDate: nil, maxDate: nil)
++        XCTAssertEqual(messages.filter(scope.matches).map(\.text), ["third", "first"])
++    }
++
++    func testASecretChatAnswersPageByPage() throws {
++        self.addSecretChat()
++
++        let page = try self.secretMessages(tags: nil, limit: 2)
++        XCTAssertEqual(page.messages.map(\.text), ["third", "second"])
++        XCTAssertFalse(page.completed)
++    }
++
++    func testASecretChatIsNamedAfterThePersonItIsWith() throws {
++        self.addSecretChat()
++
++        let chats = try self.scope(self.folder(include: [self.anna]))
++        XCTAssertEqual(chats.peers.map(\.id), [self.secretChat])
++        XCTAssertEqual(chats.secretChatUsers[self.secretChat]?.id, self.anna)
++        XCTAssertEqual(chats.authors.map(\.id), [self.anna])
++    }
 +}
 diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
-index 6444271d..7c5fd765 100644
+index 6444271d..140f4352 100644
 --- a/submodules/TelegramUI/Sources/AppDelegate.swift
 +++ b/submodules/TelegramUI/Sources/AppDelegate.swift
 @@ -710,14 +710,21 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
@@ -2969,7 +3990,7 @@ index 6444271d..7c5fd765 100644
 +                    if OfflineDemo.isEnabled {
 +                        OfflineDemoController.start(context: context.context)
 +                    }
-+                    
++
                      #if DEBUG
                      if firstTime {
                          self.runCommentsCacheResetLaunchArguments(context: context.context)
@@ -3009,12 +4030,13 @@ index 36e9aaa0..026f8397 100644
                  messageList.compactMap { item -> TelegramEngine.EngineData.Item.Messages.ChatListIndex? in
 diff --git a/submodules/TelegramUI/Sources/OfflineDemoSeed.swift b/submodules/TelegramUI/Sources/OfflineDemoSeed.swift
 new file mode 100644
-index 00000000..2d886533
+index 00000000..305f967c
 --- /dev/null
 +++ b/submodules/TelegramUI/Sources/OfflineDemoSeed.swift
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,192 @@
 +import Foundation
 +import UIKit
++import Postbox
 +import SwiftSignalKit
 +import TelegramCore
 +import AccountContext
@@ -3055,6 +4077,13 @@ index 00000000..2d886533
 +        self.text = text
 +        self.file = file.flatMap { OfflineDemo.File(name: $0, size: size) }
 +    }
++
++    init(_ author: OfflineDemo.Person, _ daysAgo: Double, song: OfflineDemo.Song) {
++        self.author = author
++        self.daysAgo = daysAgo
++        self.text = ""
++        self.file = OfflineDemo.File(song: song)
++    }
 +}
 +
 +/// The word to look for is "mockup": 10 messages in the Project folder's four chats, 16 in all. Print Shop gives no answer
@@ -3068,6 +4097,11 @@ index 00000000..2d886533
 +            return OfflineDemo.SeedMessage(authorId: line.author.peerId, text: line.text, secondsAgo: Int32(line.daysAgo * 86400.0), isIncoming: line.author.id != P.me.id, file: line.file)
 +        }
 +        return OfflineDemo.SeedChat(peerId: peerId, messages: messages, unreadCount: 0, failsFirstSearch: failsFirstSearch)
++    }
++
++    /// `--offline-demo-music`: two songs of one made-up artist, in the Project folder and outside it.
++    func songs(_ lines: [OfflineDemoLine]) -> [OfflineDemoLine] {
++        return CommandLine.arguments.contains("--offline-demo-music") ? lines : []
 +    }
 +
 +    return OfflineDemo.Seed(
@@ -3085,7 +4119,7 @@ index 00000000..2d886533
 +                L(P.ilya, 6.97, "Checked the mockup, the button slides off on small screens"),
 +                L(P.me, 4.93, "I'll update the onboarding mockup by Friday"),
 +                L(P.anna, 0.03, "Colors are locked, moving on to the icons")
-+            ]),
++            ] + songs([L(P.ilya, 0.02, song: OfflineDemo.Song(title: "Slow Ferry", performer: "Paper Lanterns"))])),
 +            chat(P.dev.peerId, [
 +                L(P.anna, 11.92, "Spacing in the build doesn't match the mockup"),
 +                L(P.ilya, 11.9, "Will fix it tonight"),
@@ -3111,7 +4145,7 @@ index 00000000..2d886533
 +                L(P.me, 18.8, "Great, sending it to production"),
 +                L(P.sonya, 15, "Menu mockup, ready to print", file: "Menu_mockup_final.pdf", size: 3_120_000),
 +                L(P.sonya, 0.3, "Come by for fresh buns")
-+            ]),
++            ] + songs([L(P.sonya, 0.2, song: OfflineDemo.Song(title: "Warm Window", performer: "Paper Lanterns"))])),
 +            chat(P.club.peerId, [
 +                L(P.mark, 22, "Ticket mockup, please fix the date", file: "Ticket_mockup.fig", size: 2_050_000),
 +                L(P.me, 21.7, "Fixed, the show is on the 14th"),
@@ -3164,6 +4198,32 @@ index 00000000..2d886533
 +        let _ = ApplicationSpecificNotice.incrementChatMessageOptionsTip(accountManager: context.sharedContext.accountManager, count: 10).startStandalone()
 +        let _ = ApplicationSpecificNotice.incrementChatTextSelectionTips(accountManager: context.sharedContext.accountManager, count: 10).startStandalone()
 +        let _ = ApplicationSpecificNotice.incrementChatReplyOptionsTip(accountManager: context.sharedContext.accountManager, count: 10).startStandalone()
++
++        // `--offline-demo-download`: a file has just been downloaded, so the search has its Downloads tab.
++        if CommandLine.arguments.contains("--offline-demo-download") {
++            self.addRecentDownload()
++        }
++    }
++
++    private func addRecentDownload() {
++        let postbox = self.context.account.postbox
++        let _ = (postbox.transaction { transaction -> RecentDownloadItem? in
++            var item: RecentDownloadItem?
++            transaction.withAllMessages(peerId: OfflineDemoPeople.bakery.peerId, namespace: Namespaces.Message.Cloud, { message in
++                guard let file = message.media.first(where: { $0 is TelegramMediaFile }) as? TelegramMediaFile else {
++                    return true
++                }
++                item = RecentDownloadItem(messageId: message.id, resourceId: file.resource.id.stringRepresentation, timestamp: Int32(Date().timeIntervalSince1970), isSeen: false)
++                return false
++            })
++            return item
++        }
++        |> mapToSignal { item -> Signal<Never, NoError> in
++            guard let item else {
++                return .complete()
++            }
++            return addRecentDownloadItem(postbox: postbox, item: item)
++        }).startStandalone()
 +    }
 +}
 diff --git a/submodules/TelegramUIPreferences/Sources/PostboxKeys.swift b/submodules/TelegramUIPreferences/Sources/PostboxKeys.swift
@@ -3190,10 +4250,10 @@ index fc967109..abd63f89 100644
          let key = EngineDataBuffer(length: 4 + 8)
 diff --git a/submodules/TelegramUIPreferences/Sources/SearchLensSettings.swift b/submodules/TelegramUIPreferences/Sources/SearchLensSettings.swift
 new file mode 100644
-index 00000000..be6841b7
+index 00000000..ac50eaae
 --- /dev/null
 +++ b/submodules/TelegramUIPreferences/Sources/SearchLensSettings.swift
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,126 @@
 +import Foundation
 +import SwiftSignalKit
 +import TelegramCore
@@ -3226,6 +4286,8 @@ index 00000000..be6841b7
 +    public let name: String
 +    public let query: String
 +    public let folderId: Int32?
++    /// What the folder was called when the search was saved.
++    public let folderTitle: String?
 +    /// The chosen chats, or nil for all of the folder.
 +    public let chats: [Peer]?
 +    public let author: Peer?
@@ -3234,11 +4296,12 @@ index 00000000..be6841b7
 +    /// The key of the results tab ("files"), or nil for all types.
 +    public let type: String?
 +
-+    public init(id: Int32, name: String, query: String, folderId: Int32?, chats: [Peer]?, author: Peer?, lastDays: Int32?, type: String?) {
++    public init(id: Int32, name: String, query: String, folderId: Int32?, folderTitle: String?, chats: [Peer]?, author: Peer?, lastDays: Int32?, type: String?) {
 +        self.id = id
 +        self.name = name
 +        self.query = query
 +        self.folderId = folderId
++        self.folderTitle = folderTitle
 +        self.chats = chats
 +        self.author = author
 +        self.lastDays = lastDays
@@ -3251,6 +4314,7 @@ index 00000000..be6841b7
 +        self.name = try container.decode(String.self, forKey: "name")
 +        self.query = try container.decode(String.self, forKey: "query")
 +        self.folderId = try container.decodeIfPresent(Int32.self, forKey: "folderId")
++        self.folderTitle = try container.decodeIfPresent(String.self, forKey: "folderTitle")
 +        self.chats = try container.decodeIfPresent([Peer].self, forKey: "chats")
 +        self.author = try container.decodeIfPresent(Peer.self, forKey: "author")
 +        self.lastDays = try container.decodeIfPresent(Int32.self, forKey: "lastDays")
@@ -3263,10 +4327,20 @@ index 00000000..be6841b7
 +        try container.encode(self.name, forKey: "name")
 +        try container.encode(self.query, forKey: "query")
 +        try container.encodeIfPresent(self.folderId, forKey: "folderId")
++        try container.encodeIfPresent(self.folderTitle, forKey: "folderTitle")
 +        try container.encodeIfPresent(self.chats, forKey: "chats")
 +        try container.encodeIfPresent(self.author, forKey: "author")
 +        try container.encodeIfPresent(self.lastDays, forKey: "lastDays")
 +        try container.encodeIfPresent(self.type, forKey: "type")
++    }
++
++    public func withUpdatedFolderTitle(_ folderTitle: String?) -> SavedSearchLens {
++        return SavedSearchLens(id: self.id, name: self.name, query: self.query, folderId: self.folderId, folderTitle: folderTitle, chats: self.chats, author: self.author, lastDays: self.lastDays, type: self.type)
++    }
++
++    /// The folder's title is only a memo: a renamed folder is the same one.
++    public func isSameSearch(as other: SavedSearchLens) -> Bool {
++        return self.withUpdatedFolderTitle(nil) == other.withUpdatedFolderTitle(nil)
 +    }
 +}
 +
